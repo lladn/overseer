@@ -24,7 +24,8 @@
  { "id": "r5", "label": "Round 5", "timestamp": "2026-11-27T00:00:00Z", "summary": "Layout v2: one AGENTS pane under the manager, workers in one agents tab, two-step purge" },
  { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" },
  { "id": "r7", "label": "Round 7", "timestamp": "2026-11-27T21:40:00Z", "summary": "P1 merged: socket protocol facts from the live spike" },
- { "id": "r8", "label": "Round 8", "timestamp": "2026-11-27T22:30:00Z", "summary": "Claude-only workers for now: codex skipped, P3 proves spawn with a claude worker" }]
+ { "id": "r8", "label": "Round 8", "timestamp": "2026-11-27T22:30:00Z", "summary": "Claude-only workers for now: codex skipped, P3 proves spawn with a claude worker" },
+ { "id": "r9", "label": "Round 9", "timestamp": "2026-11-27T23:30:00Z", "summary": "P3 spawn facts from live probe: readiness, folder trust, worktree location, brief by file" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -62,6 +63,11 @@
         <li data-lavish-revision="r7"><code>pane.agent_status_changed</code> subscription requires <code>pane_id</code>: subscribe once per agent pane.</li>
         <li data-lavish-revision="r7"><code>tab close</code> emits only <code>tab_closed</code> (no <code>pane_closed</code> for its panes); <code>pane close</code> emits <code>pane_closed</code>. The watcher (P3/P4) must subscribe <code>tab.closed</code> and reconcile via <code>agent.list</code>.</li>
         <li data-lavish-revision="r7">Event names arrive underscored (<code>pane_closed</code>); subscription types are dotted (<code>pane.closed</code>).</li>
+        <li data-lavish-revision="r9"><code>tab.create</code> takes <code>cwd</code>, <code>env</code>, <code>label</code> and returns <code>root_pane.pane_id</code>; <code>pane.split</code> takes the same plus <code>target_pane_id</code>. Env vars reach the pane shell. <code>pane.list {workspace_id}</code> finds panes of an existing tab.</li>
+        <li data-lavish-revision="r9"><code>agent.start</code> returns at once with <code>launch_pending: true</code>; <code>agent.prompt</code> fails with <code>agent_not_ready</code> until <code>agent.get</code> shows <code>interactive_ready: true</code> (about 5s for claude).</li>
+        <li data-lavish-revision="r9">Claude shows a folder-trust dialog (status <code>blocked</code>) in an untrusted dir such as <code>/tmp</code>. A subdir of a trusted repo inherits trust, so worktrees live at <code>&lt;repo&gt;/.overseer/worktrees/&lt;name&gt;</code>, hidden via <code>.git/info/exclude</code>.</li>
+        <li data-lavish-revision="r9">Workers start in the user's default Claude permission mode (auto mode here), which covers G2 without a bypass flag.</li>
+        <li data-lavish-revision="r9">The brief is sent as a file: ctl writes brief + footer to the state dir and prompts one line, "read your brief at PATH", so no multi-line paste.</li>
       </ul>
     </div></div>
   </div>
