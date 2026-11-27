@@ -29,7 +29,8 @@
  { "id": "r10", "label": "Round 10", "timestamp": "2026-11-28T00:30:00Z", "summary": "P4 manager loop facts from live probe and loop design" },
  { "id": "r11", "label": "Round 11", "timestamp": "2026-11-28T01:30:00Z", "summary": "P5 AGENTS pane facts from live probe and loop design" },
  { "id": "r12", "label": "Round 12", "timestamp": "2026-11-28T02:30:00Z", "summary": "P6 validation facts from no-mistakes probe; G1 becomes git-only merge detection" },
- { "id": "r13", "label": "Round 13", "timestamp": "2026-11-28T03:30:00Z", "summary": "P6 live test: full worker, validator, shipped, merged loop; folder trust is per git root" }]
+ { "id": "r13", "label": "Round 13", "timestamp": "2026-11-28T03:30:00Z", "summary": "P6 live test: full worker, validator, shipped, merged loop; folder trust is per git root" },
+ { "id": "r14", "label": "Round 14", "timestamp": "2026-11-28T05:00:00Z", "summary": "P7 design: edit config and rules in $EDITOR panes, mtime reload, manager reads rules fresh, [a] jumps to blocked; repo now on GitHub" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -89,6 +90,9 @@
         <li data-lavish-revision="r12">P6 design: <code>tasks.validation</code> (NULL off, <code>pending</code>, <code>started</code>) is set at spawn from <code>validation.tool</code>, <code>--no-validate</code> and the V2 check. A ship worker with validation commits only. When its pane is purged, the watcher marks the task <code>validating</code> and a thread starts the validator (manager harness, V1 fallback) in the same worktree with <code>prompts/validator.md</code>; intent is the raw brief. The validator reports <code>shipped</code> (wakes the manager) or <code>failed</code>; its pane is purged like a worker's. A poll thread every <code>cleanup.merge_poll_s</code> runs <code>git fetch --prune origin</code>; a <code>shipped</code> task is merged when <code>origin/&lt;branch&gt;</code> is in the remote default branch or is gone. Then L4 step 2 runs and the task reads <code>merged</code>. Deferred: a dispatch.json <code>validator</code> profile (the file is shared with firstmate), worktree cleanup for ship tasks without validation, a TUI banner for V2 (spawn warns instead).</li>
         <li data-lavish-revision="r13">P6 live test (local bare origin): worker done in about 10s, validator started in a fresh pane, no-mistakes pushed and the task read <code>shipped</code> about 50s later, the manager was woken, and a merge on origin was detected within one 20s poll; the worktree and branch were removed and the task read <code>merged</code>.</li>
         <li data-lavish-revision="r13">Claude folder trust is per git root: a new repo under a trusted parent directory still shows the trust dialog for the manager. Worktrees inside an already-trusted repo do not.</li>
+        <li data-lavish-revision="r14">herdr <code>pane.split</code> has no command parameter. A pane whose shell runs <code>exec &lt;cmd&gt;</code> (sent with <code>pane.send_text</code>) closes itself when the command exits (probed: gone within 4s of a 2s command).</li>
+        <li data-lavish-revision="r14">P7 design (user choices): <code>[s]</code> and <code>[d]</code> open <code>config.toml</code> and the resolved dispatch.json in <code>$VISUAL</code>/<code>$EDITOR</code> in a herdr pane below the AGENTS pane, edited in place (dispatch.json stays shared with firstmate; overseer never rewrites it). The AGENTS pane checks both files' mtime every loop tick; on change it validates and prints the result in the ticker, then applies config fields it holds. <code>ctl spawn</code> already reads both files fresh. The manager's baked rules list goes stale after an edit, so <code>manager.md</code> tells it to run <code>ctl dispatch</code> (now also printing each rule's <code>when</code>) before each spawn. <code>[a]</code> selects and focuses the first blocked worker; the user answers in that pane. No in-TUI form, no dry-run text box (<code>ctl dispatch</code> covers it). Files: <code>ui/edit.rs</code> replaces <code>ui/dispatch.rs</code> and <code>ui/settings.rs</code>.</li>
+        <li data-lavish-revision="r14">Repo is public at <code>github.com/lladn/overseer</code>, gated by <code>no-mistakes init</code>. P0 to P6 were pushed as the baseline; P7 onward goes through no-mistakes on a feature branch.</li>
       </ul>
     </div></div>
   </div>
@@ -598,8 +602,7 @@ meta    (key, value)                               -- manager_pane_id, schema_ve
     ui/
       mod.rs                  app loop, key handling
       tree.rs                 AGENTS tree + ticker
-      dispatch.rs             rules view + dry-run
-      settings.rs             config editor
+      edit.rs                 $EDITOR panes + mtime reload
     prompts/
       manager.md              include_str!
       worker_footer.md
@@ -623,7 +626,7 @@ meta    (key, value)                               -- manager_pane_id, schema_ve
       <tr><td>P4 Manager loop</td><td>M3</td><td><code>start.rs, watcher.rs</code>, <code>prompts/manager.md</code>, <code>skill/</code></td><td>One request to the manager: worker appears, finishes, manager is woken and reports back. Both entry points</td><td>1 day</td></tr>
       <tr><td>P5 AGENTS pane</td><td>M4 + M4b</td><td><code>ui/mod.rs, ui/tree.rs</code></td><td>Tree updates live; finished worker leaves the agents tab (L4 step 1)</td><td>1.5 to 2 days</td></tr>
       <tr><td>P6 Validation</td><td>M3b</td><td><code>prompts/validator.md</code>, grows <code>watcher.rs, git.rs</code></td><td>Worker commits, validator runs no-mistakes, PR + CI green, task <code>shipped</code>; merge detected git-only (G1), worktree removed</td><td>1 day</td></tr>
-      <tr><td>P7 Views</td><td>M5</td><td><code>ui/dispatch.rs, ui/settings.rs</code></td><td>Edit a setting and a rule from the pane; answer a blocked worker; reload applies</td><td>1 to 2 days</td></tr>
+      <tr data-lavish-revision="r14"><td>P7 Views</td><td>M5</td><td><code>ui/edit.rs</code>, grows <code>ui/mod.rs</code>, <code>ctl.rs</code>, <code>prompts/manager.md</code></td><td>Edit a setting and a rule in an editor pane opened from the AGENTS pane; ticker shows the validated reload; <code>[a]</code> jumps to a blocked worker</td><td>1 to 2 days</td></tr>
       <tr><td>P8 Polish</td><td>M6</td><td>README, error messages</td><td>Kill herdr mid-run, pane recovers; queue at cap works</td><td>1 day</td></tr>
     </tbody>
   </table></div>
