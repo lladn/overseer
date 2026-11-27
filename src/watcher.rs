@@ -21,7 +21,8 @@ pub fn tick(
         Ok(agents) => {
             for t in store.tasks()? {
                 let Some(pane) = &t.pane_id else { continue };
-                if matches!(t.status.as_str(), "done" | "failed" | "gone") {
+                // starting: spawn sets the pane before agent.start, so it may have no agent yet
+                if matches!(t.status.as_str(), "starting" | "done" | "failed" | "gone") {
                     continue;
                 }
                 let Some(a) = agents.iter().find(|a| &a.pane_id == pane) else {
@@ -53,7 +54,8 @@ pub fn tick(
         if n > 0 {
             match c.call("agent.get", json!({"target": pane})) {
                 Err(e) => log.push(format!("manager unreachable: {e:#}")),
-                Ok(r) if r["agent"]["agent_status"] == "idle" => {
+                // a finished turn reads "done" until the pane is viewed, else "idle"
+                Ok(r) if matches!(r["agent"]["agent_status"].as_str(), Some("idle" | "done")) => {
                     let text = format!(
                         "overseer wake: {n} new. Run `{exe} ctl wakes`, handle each, then `{exe} ctl ack <seq>...`."
                     );

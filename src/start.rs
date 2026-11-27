@@ -115,12 +115,19 @@ pub fn start() -> Result<()> {
             provider: None,
         })?;
         l.warnings.iter().for_each(|w| eprintln!("warn: {w}"));
-        l.args.push("--append-system-prompt".into());
-        l.args.push(manager_prompt(&exe()?, &state, &d));
-        c.call(
+        // herdr rejects multi-line args, so the prompt goes by file
+        let prompt = state.join("manager.md");
+        std::fs::write(&prompt, manager_prompt(&exe()?, &state, &d))?;
+        l.args.push("--append-system-prompt-file".into());
+        l.args.push(prompt.to_string_lossy().into_owned());
+        let started = c.call(
             "agent.start",
             json!({"pane_id": new, "name": "manager", "kind": l.kind, "args": l.args}),
-        )?;
+        );
+        if let Err(e) = started {
+            let _ = c.call("pane.close", json!({"pane_id": new}));
+            return Err(e);
+        }
         store.set_meta("manager_pane_id", &new)?;
         println!("manager started in pane {new}");
     }
