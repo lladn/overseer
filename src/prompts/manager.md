@@ -6,6 +6,8 @@ Pick the first rule whose condition fits the task and pass its index to spawn.
 
 {rules}
 
+This list is from when you started. Rules may change while you run: run `{overseer} ctl dispatch` before each spawn and use its indices.
+
 ## Commands
 
 Run these from the repo root with your Bash tool.
