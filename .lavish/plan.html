@@ -27,7 +27,8 @@
  { "id": "r8", "label": "Round 8", "timestamp": "2026-11-27T22:30:00Z", "summary": "Claude-only workers for now: codex skipped, P3 proves spawn with a claude worker" },
  { "id": "r9", "label": "Round 9", "timestamp": "2026-11-27T23:30:00Z", "summary": "P3 spawn facts from live probe: readiness, folder trust, worktree location, brief by file" },
  { "id": "r10", "label": "Round 10", "timestamp": "2026-11-28T00:30:00Z", "summary": "P4 manager loop facts from live probe and loop design" },
- { "id": "r11", "label": "Round 11", "timestamp": "2026-11-28T01:30:00Z", "summary": "P5 AGENTS pane facts from live probe and loop design" }]
+ { "id": "r11", "label": "Round 11", "timestamp": "2026-11-28T01:30:00Z", "summary": "P5 AGENTS pane facts from live probe and loop design" },
+ { "id": "r12", "label": "Round 12", "timestamp": "2026-11-28T02:30:00Z", "summary": "P6 validation facts from no-mistakes probe; G1 becomes git-only merge detection" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -80,6 +81,11 @@
         <li data-lavish-revision="r11"><code>pane.close</code> kills the agent process and drops it from <code>agent.list</code>, so L4 step 1 is one call. Closing a tab's last pane closes the tab; spawn's <code>open_pane</code> already recreates <code>agents</code> on demand.</li>
         <li data-lavish-revision="r11">P5 loop design: no tokio. One thread reads keys, one reads the herdr event stream, both feed an <code>mpsc</code> channel. The main loop redraws every 250ms (spinners) and runs the watcher tick on any herdr event, on SQLite <code>PRAGMA data_version</code> change (catches <code>ctl report</code> with no herdr event), and every 30s as the B4 safety net. The subscription is reopened when the set of watched panes changes.</li>
         <li data-lavish-revision="r11">P5 purge: a <code>done</code> task's pane is closed once herdr shows its turn finished (<code>idle</code> or <code>done</code>), then <code>pane_id</code> is cleared. Scout tasks also lose their worktree and branch (L4); ship worktrees wait for P6. A task whose pane vanished also has <code>pane_id</code> cleared. The tree shows tasks with a pane or in <code>starting</code>.</li>
+        <li data-lavish-revision="r12">no-mistakes runs from a linked worktree at <code>.overseer/worktrees/&lt;name&gt;</code>; runs belong to the main checkout's repo. <code>git remote get-url no-mistakes</code> succeeds in every worktree of an initialized repo, so that is the V2 check.</li>
+        <li data-lavish-revision="r12"><code>no-mistakes axi run --intent-file F --yes --wait 8m</code> blocks until a decision point or outcome and prints TOON ending in <code>outcome: ...</code>; a small change took 84s. Reattach is <code>axi run</code> with no intent. After green CI on a PR, <code>axi handoff</code> ends monitoring. It pushes the same branch name to <code>origin</code>.</li>
+        <li data-lavish-revision="r12">With a local bare repo as <code>origin</code>, <code>pr</code> and <code>ci</code> auto-skip ("provider unknown") and the outcome is <code>passed-with-skips</code>. That is the P6 end-to-end setup.</li>
+        <li data-lavish-revision="r12"><code>gh</code> is not installed and the user's no-mistakes repos are on Azure DevOps. no-mistakes' <code>runs.pr_state</code> reads <code>merged</code> only if the merge lands while it still watches CI, so it cannot drive G1. G1 is now git-only (section 14).</li>
+        <li data-lavish-revision="r12">P6 design: <code>tasks.validation</code> (NULL off, <code>pending</code>, <code>started</code>) is set at spawn from <code>validation.tool</code>, <code>--no-validate</code> and the V2 check. A ship worker with validation commits only. When its pane is purged, the watcher marks the task <code>validating</code> and a thread starts the validator (manager harness, V1 fallback) in the same worktree with <code>prompts/validator.md</code>; intent is the raw brief. The validator reports <code>shipped</code> (wakes the manager) or <code>failed</code>; its pane is purged like a worker's. A poll thread every <code>cleanup.merge_poll_s</code> runs <code>git fetch --prune origin</code>; a <code>shipped</code> task is merged when <code>origin/&lt;branch&gt;</code> is in the remote default branch or is gone. Then L4 step 2 runs and the task reads <code>merged</code>. Deferred: a dispatch.json <code>validator</code> profile (the file is shared with firstmate), worktree cleanup for ship tasks without validation, a TUI banner for V2 (spawn warns instead).</li>
       </ul>
     </div></div>
   </div>
@@ -549,7 +555,7 @@ meta    (key, value)                               -- manager_pane_id, schema_ve
   </ul>
   <h3 class="text-lg font-semibold" data-lavish-revision="r6">Gap decisions round 2 (locked)</h3>
   <ul class="list-disc pl-5 space-y-1" data-lavish-revision="r6">
-    <li><strong>G1:</strong> Merge detection: the watcher polls <code>gh pr view &lt;branch&gt; --json state</code> every <code>cleanup.merge_poll_s</code> (default 300) for tasks in <code>shipped</code>. Merged: L4 step 2 runs.</li>
+    <li data-lavish-revision="r12"><strong>G1:</strong> Merge detection, git-only so it works on GitHub, Azure DevOps and local remotes: every <code>cleanup.merge_poll_s</code> (default 300) overseer runs <code>git fetch --prune origin</code>; a <code>shipped</code> task is merged when <code>origin/&lt;branch&gt;</code> is an ancestor of the remote default branch, or no longer exists. Merged: L4 step 2 runs. Known miss: a squash merge that keeps the source branch.</li>
     <li><strong>G2:</strong> Worker auto-approve accepted for v1. Known risk: a worktree is not a sandbox; a worker can touch files outside it. Sandbox flags are a v2 option.</li>
     <li><strong>G3:</strong> Queue and wakes drain only while the AGENTS pane runs. Accepted for v1; reports still land in SQLite and drain on next start.</li>
     <li><strong>G4:</strong> Protocol check: refuse below 22, warn above.</li>
