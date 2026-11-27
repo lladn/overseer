@@ -57,21 +57,27 @@ impl Client {
     }
 
     /// Fresh connection with the request already written.
-    fn open(&self, method: &str, params: Value) -> Result<BufReader<UnixStream>> {
+    /// The timeout is set before writing: macOS rejects it with EINVAL once the peer has replied and closed.
+    fn open(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<BufReader<UnixStream>> {
         let mut stream = UnixStream::connect(&self.path).with_context(|| {
             format!(
                 "cannot connect to {}: is herdr running?",
                 self.path.display()
             )
         })?;
+        stream.set_read_timeout(timeout)?;
         let req = json!({"id": "1", "method": method, "params": params});
         writeln!(stream, "{req}").with_context(|| format!("herdr {method}: write failed"))?;
         Ok(BufReader::new(stream))
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let mut reader = self.open(method, params)?;
-        reader.get_ref().set_read_timeout(Some(CALL_TIMEOUT))?;
+        let mut reader = self.open(method, params, Some(CALL_TIMEOUT))?;
         let mut line = String::new();
         reader
             .read_line(&mut line)
@@ -91,7 +97,11 @@ impl Client {
     }
 
     pub fn subscribe(&self, subscriptions: Vec<Value>) -> Result<Events> {
-        let mut reader = self.open("events.subscribe", json!({"subscriptions": subscriptions}))?;
+        let mut reader = self.open(
+            "events.subscribe",
+            json!({"subscriptions": subscriptions}),
+            None,
+        )?;
         let mut line = String::new();
         reader
             .read_line(&mut line)

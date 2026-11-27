@@ -272,10 +272,22 @@ pub fn ack(seqs: &[String]) -> Result<()> {
 /// Print the tail of a worker's pane.
 pub fn read(task: &str, lines: u32) -> Result<()> {
     let id = store::parse_task_id(task)?;
-    let t = (Store::open(&db_path()?)?.tasks()?.into_iter())
+    let db = db_path()?;
+    let store = Store::open(&db)?;
+    let t = (store.tasks()?.into_iter())
         .find(|t| t.id == id)
         .with_context(|| format!("no such task {task}"))?;
-    let pane = t.pane_id.with_context(|| format!("{task} has no pane"))?;
+    // purged or gone: the pane is closed, so show what the worker reported instead
+    let Some(pane) = t.pane_id else {
+        for (verb, msg) in store.reports(id)? {
+            println!("{verb}: {msg}");
+        }
+        let file = db.with_file_name("reports").join(format!("t_{id}.md"));
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            println!("\n{}:\n{text}", file.display());
+        }
+        return Ok(());
+    };
     let r = Client::from_env()?.call(
         "agent.read",
         json!({"target": pane, "source": "recent", "lines": lines}),

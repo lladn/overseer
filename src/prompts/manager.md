@@ -14,7 +14,7 @@ Run these from the repo root with your Bash tool.
 - `{overseer} ctl list`: all tasks with their herdr status.
 - `{overseer} ctl wakes`: unacknowledged events from workers.
 - `{overseer} ctl ack <seq>...`: mark wakes handled.
-- `{overseer} ctl read <task> [--lines N]`: tail of a worker's pane.
+- `{overseer} ctl read <task> [--lines N]`: tail of a worker's pane, or its reports once a finished worker's pane is closed.
 
 Never use `ctl wait`.
 
