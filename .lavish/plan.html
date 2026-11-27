@@ -23,7 +23,8 @@
  { "id": "r4", "label": "Round 4", "timestamp": "2026-11-26T02:00:00Z", "summary": "Locked gap decisions, added no-mistakes validation stage" },
  { "id": "r5", "label": "Round 5", "timestamp": "2026-11-27T00:00:00Z", "summary": "Layout v2: one AGENTS pane under the manager, workers in one agents tab, two-step purge" },
  { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" },
- { "id": "r7", "label": "Round 7", "timestamp": "2026-11-27T21:40:00Z", "summary": "P1 merged: socket protocol facts from the live spike" }]
+ { "id": "r7", "label": "Round 7", "timestamp": "2026-11-27T21:40:00Z", "summary": "P1 merged: socket protocol facts from the live spike" },
+ { "id": "r8", "label": "Round 8", "timestamp": "2026-11-27T22:30:00Z", "summary": "Claude-only workers for now: codex skipped, P3 proves spawn with a claude worker" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -591,7 +592,7 @@ meta    (key, value)                               -- manager_pane_id, schema_ve
       <tr><td>P0 Setup</td><td>-</td><td><code>Cargo.toml, main.rs, lib.rs</code>, git init</td><td><code>cargo build</code>, <code>clippy -D warnings</code>, <code>test</code> all pass on an empty binary</td><td>30 min</td></tr>
       <tr><td>P1 herdr spike</td><td>M0</td><td><code>herdr.rs</code></td><td>Prints live agent list and streams events; refuses protocol &lt; 22</td><td>1 to 2 hours</td></tr>
       <tr><td>P2 Dispatch</td><td>M1</td><td><code>config.rs, dispatch.rs, harness.rs, tests/dispatch.rs</code>, schema</td><td>Your firstmate dispatch.json validates; dry-run resolves all rules and default</td><td>Half a day</td></tr>
-      <tr><td>P3 Spawn</td><td>M2</td><td><code>store.rs, git.rs, ctl.rs</code>, <code>prompts/worker_footer.md</code>, <code>tests/fake_herdr.rs, spawn_restart.rs</code></td><td>From a shell: real codex worker spawns in its worktree pane in the agents tab, calls <code>ctl report done</code>; kill and restart, fleet intact</td><td>1 to 1.5 days</td></tr>
+      <tr data-lavish-revision="r8"><td>P3 Spawn</td><td>M2</td><td><code>store.rs, git.rs, ctl.rs</code>, <code>prompts/worker_footer.md</code>, <code>tests/fake_herdr.rs, spawn_restart.rs</code></td><td>From a shell: real claude worker spawns in its worktree pane in the agents tab, calls <code>ctl report done</code>; kill and restart, fleet intact</td><td>1 to 1.5 days</td></tr>
       <tr><td>P4 Manager loop</td><td>M3</td><td><code>start.rs, watcher.rs</code>, <code>prompts/manager.md</code>, <code>skill/</code></td><td>One request to the manager: worker appears, finishes, manager is woken and reports back. Both entry points</td><td>1 day</td></tr>
       <tr><td>P5 AGENTS pane</td><td>M4 + M4b</td><td><code>ui/mod.rs, ui/tree.rs</code></td><td>Tree updates live; finished worker leaves the agents tab (L4 step 1)</td><td>1.5 to 2 days</td></tr>
       <tr><td>P6 Validation</td><td>M3b</td><td><code>prompts/validator.md</code>, grows <code>watcher.rs, git.rs</code></td><td>Worker commits, validator runs no-mistakes, PR + CI green, task <code>shipped</code>; merge detected via gh (G1), worktree removed</td><td>1 day</td></tr>
