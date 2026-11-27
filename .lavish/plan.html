@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en" data-theme="luxury">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overseer Plan</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :where(.grid, .flex) > * { min-width: 0; }
+  :where(p, h1, h2, h3, h4, li, dd, td, th, .badge) { overflow-wrap: anywhere; }
+  :where(img, svg) { max-width: 100%; height: auto; }
+  body { background: var(--color-base-100); color: var(--color-base-content); }
+  pre { white-space: pre-wrap; }
+  svg text { font-family: ui-monospace, monospace; font-size: 12px; fill: currentColor; }
+</style>
+<script type="application/json" data-lavish-revisions>
+[{ "id": "r1", "label": "Round 1", "timestamp": "2026-11-25T00:00:00Z", "summary": "Added concepts borrowed from firstmate and updated decisions" },
+ { "id": "r2", "label": "Round 2", "timestamp": "2026-11-26T00:00:00Z", "summary": "Locked Q1-Q6, Q2 storage research, two entry points, concrete spawn flow" },
+ { "id": "r3", "label": "Round 3", "timestamp": "2026-11-26T01:00:00Z", "summary": "Locked C1-C3, drafted live feed pane" },
+ { "id": "r4", "label": "Round 4", "timestamp": "2026-11-26T02:00:00Z", "summary": "Locked gap decisions, added no-mistakes validation stage" },
+ { "id": "r5", "label": "Round 5", "timestamp": "2026-11-27T00:00:00Z", "summary": "Layout v2: one AGENTS pane under the manager, workers in one agents tab, two-step purge" },
+ { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" }]
+</script>
+</head>
+<body class="p-4 md:p-8">
+<main class="mx-auto max-w-5xl space-y-10">
+
+<header class="space-y-2">
+  <h1 class="text-3xl font-bold">Overseer: plan</h1>
+  <p class="opacity-80">A Rust TUI that lets you talk to one manager agent (Claude Code). The manager dispatches work to worker agents running in herdr panes, following rules in <code>dispatch.json</code>.</p>
+  <div class="flex flex-wrap gap-2">
+    <span class="badge badge-primary">Rust</span><span class="badge">ratatui</span><span class="badge">herdr socket API</span><span class="badge badge-success">Q1-Q6, C1-C3 locked</span><span class="badge badge-success">F1-F3 locked</span><span class="badge badge-success">V1-V4 locked</span><span class="badge badge-success">L1-L5 locked</span><span class="badge badge-success">G1-G4 locked</span><span class="badge badge-info">build phases drafted (section 15)</span><span class="badge">planning only, no code yet</span>
+  </div>
+</header>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">1. Goal and verified facts</h2>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title">Goal</h3>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>You chat with exactly one agent: the manager.</li>
+        <li>The manager spawns and watches workers, picked by <code>dispatch.json</code>.</li>
+        <li>A TUI shows the fleet live and edits settings and rules.</li>
+        <li>No cloud, no daemon you must babysit: local only.</li>
+      </ul>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title">Checked on this machine</h3>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>herdr socket: <code>~/.config/herdr/herdr.sock</code> (also <code>$HERDR_SOCKET_PATH</code>), API protocol 22.</li>
+        <li>Methods exist for everything we need: <code>pane.split</code>, <code>tab.create</code>, <code>agent.start</code>, <code>agent.prompt</code> (with wait), <code>agent.read</code>, <code>agent.wait</code>, <code>events.subscribe</code>.</li>
+        <li>Agent states: <code>idle, working, blocked, done, unknown</code>.</li>
+        <li><code>agent start</code> needs an existing pane at a shell prompt, so spawn is two steps: create pane, then start agent.</li>
+        <li>Supported kinds include <code>claude, codex, pi, grok</code>: all four in your dispatch.json.</li>
+      </ul>
+    </div></div>
+  </div>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">2. Architecture</h2>
+  <p class="opacity-80">One binary, two faces. <code>overseer</code> opens the TUI. <code>overseer ctl ...</code> is the tool the manager calls from its shell. Both talk to herdr through the same socket client module.</p>
+  <div class="rounded-box bg-base-200 p-4">
+  <svg viewBox="0 0 760 330" role="img" aria-label="Overseer architecture" width="100%">
+    <title>Overseer architecture</title>
+    <g id="node-you"><title>You</title><rect x="20" y="20" width="130" height="50" rx="8" fill="none" stroke="currentColor"/><text x="48" y="50">You (human)</text></g>
+    <g id="node-tui"><title>Overseer TUI</title><rect x="200" y="20" width="200" height="50" rx="8" fill="none" stroke="currentColor"/><text x="238" y="50">overseer (TUI)</text></g>
+    <g id="node-mgr"><title>Manager</title><rect x="200" y="130" width="200" height="60" rx="8" fill="none" stroke="currentColor" stroke-width="2"/><text x="222" y="155">Manager: claude code</text><text x="222" y="173">in a herdr pane</text></g>
+    <g id="node-ctl"><title>overseer ctl</title><rect x="470" y="130" width="200" height="60" rx="8" fill="none" stroke="currentColor"/><text x="496" y="155">overseer ctl spawn,</text><text x="496" y="173">status, wait, read, send</text></g>
+    <g id="node-disp"><title>dispatch.json</title><rect x="470" y="20" width="200" height="50" rx="8" fill="none" stroke-dasharray="5 4" stroke="currentColor"/><text x="508" y="50">dispatch.json</text></g>
+    <g id="node-herdr"><title>herdr</title><rect x="200" y="250" width="470" height="55" rx="8" fill="none" stroke="currentColor" stroke-width="2"/><text x="260" y="273">herdr server: Unix socket API + events</text><text x="260" y="291">panes: worker1 (codex)  worker2 (claude)  worker3 (grok)</text></g>
+    <g id="node-db"><title>state</title><rect x="20" y="250" width="140" height="55" rx="8" fill="none" stroke-dasharray="5 4" stroke="currentColor"/><text x="42" y="273">task state</text><text x="42" y="291">SQLite file</text></g>
+    <path id="e1" d="M150 45 H200" stroke="currentColor" fill="none"/>
+    <path id="e2" d="M300 70 V130" stroke="currentColor" fill="none"/><text x="308" y="105">chat</text>
+    <path id="e3" d="M400 160 H470" stroke="currentColor" fill="none"/><text x="404" y="150">bash</text>
+    <path id="e4" d="M570 70 V130" stroke="currentColor" fill="none"/><text x="578" y="105">reads rules</text>
+    <path id="e5" d="M570 190 V250" stroke="currentColor" fill="none"/><text x="578" y="225">socket calls</text>
+    <path id="e6" d="M300 190 V250" stroke="currentColor" fill="none" stroke-dasharray="3 3"/><text x="170" y="225">is a pane too</text>
+    <path id="e7" d="M200 277 H160" stroke="currentColor" fill="none"/>
+  </svg>
+  </div>
+  <div class="grid gap-3 md:grid-cols-3">
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Key decision A</h3><p>Rule matching is done by the manager LLM, not Rust. The <code>when</code> fields are natural language. Rust only does the deterministic part: resolving the chosen rule to one concrete profile.</p></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Key decision B</h3><p>The manager talks to overseer via plain CLI (<code>overseer ctl</code>) from its Bash tool. No MCP server needed to start. Add MCP later only if tool-calling feels clunky.</p></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Key decision C</h3><p>herdr already owns pane and agent state. Overseer stores only task metadata (task id, rule, profile, prompt, result) in a small SQLite file shared by TUI and ctl.</p></div></div>
+  </div>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">3. Spawn flow (one task)</h2>
+  <ol class="steps steps-vertical md:steps-horizontal w-full" data-lavish-revision="r2">
+    <li class="step step-primary">Manager writes brief, picks rule</li>
+    <li class="step step-primary">ctl resolves profile (walk array)</li>
+    <li class="step step-primary">git worktree add</li>
+    <li class="step step-primary">agent.start + brief</li>
+    <li class="step step-primary">worker: ctl report done</li>
+    <li class="step step-primary">watcher wakes manager</li>
+  </ol>
+  <pre class="mockup-code w-full" data-lavish-revision="r2"><code># 1. manager (from its Bash tool)
+$ overseer ctl spawn --rule 2 --shape ship --name fix-auth --brief /tmp/fix-auth.md
+{ "task": "t_01", "profile": {"harness":"claude","model":"claude-sonnet-5","effort":"high"},
+  "worktree": "~/.../fix-auth", "branch": "ov/fix-auth", "pane": "w35:p1" }
+# manager's turn ends here. No waiting.
+
+# 2. worker (instructed by the brief)
+$ overseer ctl report t_01 done "PR #42 opened, tests pass"
+
+# 3. watcher (inside the TUI process) writes wake #7 to SQLite, then
+#    agent.prompt -> manager pane: "overseer wake: run `overseer ctl wakes`"
+
+# 4. manager
+$ overseer ctl wakes
+[{ "seq": 7, "task": "t_01", "verb": "done", "msg": "PR #42 opened, tests pass" }]
+$ overseer ctl read t_01 --lines 80     # optional, worker pane tail
+$ overseer ctl ack 7</code></pre>
+  <div class="grid gap-3 md:grid-cols-2" data-lavish-revision="r2">
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Inside <code>ctl spawn</code></h3>
+      <ol class="list-decimal pl-5 space-y-1">
+        <li>Validate brief: has task, done-when, delivery. Refuse otherwise.</li>
+        <li>Resolve rule's <code>use</code>: first profile whose harness is installed and under <code>limits.max_workers</code>. None free: queue the task.</li>
+        <li><code>git worktree add -b ov/&lt;name&gt;</code>, then <code>pane split --cwd &lt;worktree&gt; --env OVERSEER_STATE=... --env OVERSEER_TASK=...</code> in the agents tab (L2, L3).</li>
+        <li><code>agent.start</code> in that workspace's pane with the harness adapter's launch args.</li>
+        <li><code>agent.prompt</code> the brief plus the status-report footer.</li>
+        <li>Insert task row (task, rule, profile, workspace, pane, branch).</li>
+      </ol></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">What wakes the manager</h3>
+      <ul class="list-disc pl-5 space-y-1">
+        <li>A worker report: <code>done</code>, <code>blocked</code>, <code>needs-decision</code>, <code>failed</code>.</li>
+        <li>herdr says the worker is <code>blocked</code> (approval dialog) but it never reported.</li>
+        <li>Stale: no report and no pane change for <code>limits.stale_after_s</code>.</li>
+        <li>Pane or agent vanished.</li>
+      </ul>
+      <p class="text-sm opacity-80"><code>working:</code> and <code>paused:</code> reports update the TUI only. They never wake the manager. If the manager is mid-turn, the wake waits in SQLite and is sent once herdr shows the manager <code>idle</code>.</p></div></div>
+  </div>
+  <p class="opacity-80"><code>ctl wait</code> stays, for scripts and debugging only. The manager is told not to use it.</p>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">4. dispatch.json semantics</h2>
+  <p class="opacity-80">Your file format is kept as is. Rules for how it behaves:</p>
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>Field</th><th>Meaning</th><th>Who handles it</th></tr></thead>
+    <tbody>
+      <tr><td><code>rules[].when</code></td><td>Natural-language condition</td><td>Manager LLM (it receives the rules list in its system prompt, including the rule index)</td></tr>
+      <tr><td><code>rules[].use</code></td><td>One profile, or an array of alternatives</td><td>Rust resolver</td></tr>
+      <tr><td><code>rules[].why</code></td><td>Reason, shown to the manager and in the TUI</td><td>Both</td></tr>
+      <tr><td><code>default</code></td><td>Used when no rule fits. Array means alternatives.</td><td>Rust resolver</td></tr>
+      <tr><td>profile: <code>harness, model, effort, provider</code></td><td>Maps to a herdr agent kind plus launch args</td><td>Rust: harness adapter table</td></tr>
+    </tbody>
+  </table></div>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Array resolution (your "quota-array-dispatch")</h3>
+      <p>Walk the array in order. Pick the first profile whose harness is installed and not out of quota or at its concurrency cap. If none is free, queue the task or fail loudly. Exact quota signal is an open question below.</p>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Harness adapter table</h3>
+      <p>One small table in code: harness name to herdr <code>--kind</code> plus how to pass <code>model</code> and <code>effort</code> as launch args (<code>agent start ... -- ARGS</code>). Flags differ per CLI, so each entry is verified by hand once. Unknown effort values are dropped with a warning, not an error.</p>
+    </div></div>
+  </div>
+  <h3 class="text-lg font-semibold">Validation on load (fail fast, show in TUI)</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li>Every harness is in the adapter table and in herdr's supported kinds.</li>
+    <li><code>use</code> is an object or non-empty array; <code>default</code> is present.</li>
+    <li>Warn on unknown keys instead of ignoring them silently.</li>
+    <li>A JSON Schema file ships with the tool so editors give autocomplete.</li>
+  </ul>
+  <p class="opacity-80">Lookup order: <code>./dispatch.json</code> (project) then <code>~/.config/overseer/dispatch.json</code> (global). Project wins entirely, no merge, to stay simple.</p>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">5. TUI</h2>
+  <div role="alert" class="alert alert-warning" data-lavish-revision="r5">Layout superseded by section 14: one AGENTS pane under the manager. Views below become keys inside that pane.</div>
+  <p class="opacity-80">Stack: <code>ratatui</code> + <code>crossterm</code> + <code>tokio</code>. The TUI subscribes to herdr's <code>events.subscribe</code> stream, so it updates without polling.</p>
+  <pre class="mockup-code w-full"><code>+- Overseer ------------------------------------------------------------+
+| Fleet            | Task t_01  fix-auth   claude/sonnet-5/high   WORKING |
+| > fix-auth  WORK |------------------------------------------------------|
+|   news-scan IDLE | rule 3: big or ambiguous multi-file feature          |
+|   rename    DONE | (live tail of worker pane output)                    |
+|   lint-fix  BLOCK|  Editing src/auth.ts ...                             |
+|                  |                                                      |
++------------------+------------------------------------------------------+
+| [f]leet [d]ispatch [s]ettings [enter] open pane [a] answer blocked [q]   |
++-------------------------------------------------------------------------+</code></pre>
+  <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Fleet</h3><p>All workers with status badge, harness, profile, age. Blocked sorts first.</p></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Task detail</h3><p>Prompt, matched rule and <code>why</code>, live output tail, result.</p></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Dispatch</h3><p>Rules list, validation errors, dry-run box: type a task, see which profile would resolve.</p></div></div>
+    <div class="card card-border bg-base-200"><div class="card-body"><h3 class="card-title text-base">Settings</h3><p>Edits <code>config.toml</code> fields below. Saved on change.</p></div></div>
+  </div>
+  <h3 class="text-lg font-semibold">Settings (config.toml)</h3>
+  <div class="overflow-x-auto"><table class="table">
+    <thead><tr><th>Key</th><th>Default</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>herdr.socket</code></td><td>$HERDR_SOCKET_PATH or ~/.config/herdr/herdr.sock</td><td>Where to connect</td></tr>
+      <tr><td><code>manager.harness / model / effort</code></td><td>claude / sonnet / high</td><td>The one agent you talk to</td></tr>
+      <tr><td><code>manager.system_prompt</code></td><td>built in</td><td>Tells the manager to use <code>overseer ctl</code> and shows it the rules</td></tr>
+      <tr><td><code>dispatch.path</code></td><td>auto lookup</td><td>Override dispatch.json location</td></tr>
+      <tr><td><code>limits.max_workers</code></td><td>4</td><td>Concurrency cap; extra tasks queue</td></tr>
+      <tr><td><code>limits.task_timeout_s</code></td><td>1800</td><td>Default wait timeout</td></tr>
+      <tr><td><code>ui.theme, ui.keys</code></td><td>dark, vim-ish</td><td>Look and keybindings</td></tr>
+      <tr data-lavish-revision="r5"><td><code>cleanup.close_done_panes</code></td><td>true</td><td>Auto-purge finished workers (see L4)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">6. Code layout</h2>
+  <div role="alert" class="alert alert-warning" data-lavish-revision="r6">Superseded by section 15 (file structure strategy).</div>
+  <pre class="mockup-code w-full"><code>overseer/
+  Cargo.toml            single crate, one binary
+  src/main.rs           clap: no args = TUI (+ spawn manager), "ctl" = subcommands
+  src/herdr.rs          socket client: request/response + event stream
+  src/dispatch.rs       parse, validate, resolve dispatch.json
+  src/harness.rs        adapter table: harness to kind + launch args
+  src/store.rs          SQLite (rusqlite, bundled, WAL): tasks, reports, wakes
+  src/watcher.rs        herdr events + reports -> wakes -> agent.prompt manager
+  src/config.rs         config.toml load/save
+  src/ctl.rs            spawn, report, wakes, ack, read, send, list, wait, attach-manager
+  src/prompts/          manager system prompt, worker brief footer (include_str!)
+  src/tui/              app state, fleet, detail, dispatch, settings
+  skill/overseer/SKILL.md   the /overseer skill (entry point B)
+  schema/dispatch.schema.json
+  tests/                resolver unit tests + fake herdr socket</code></pre>
+  <p class="opacity-80">Single crate on purpose. Split into a workspace only if the socket client becomes useful on its own.</p>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">7. Milestones</h2>
+  <div role="alert" class="alert alert-info" data-lavish-revision="r6">Build order lives in section 15 (phases P0-P8). Milestone ids are kept for reference.</div>
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>#</th><th>Deliverable</th><th>Done when</th><th>Estimate</th></tr></thead>
+    <tbody>
+      <tr><td>M0</td><td>Socket spike: connect, <code>ping</code>, <code>agent.list</code>, subscribe to events. Confirms message framing.</td><td>Prints live agent list from a tiny Rust bin</td><td>1 to 2 hours</td></tr>
+      <tr><td>M1</td><td><code>dispatch.rs</code> + harness table + <code>dispatch dry-run</code> CLI</td><td>Your sample JSON validates; dry-run resolves all 3 rules and default; unit tests pass</td><td>Half a day</td></tr>
+      <tr data-lavish-revision="r2"><td>M2</td><td><code>ctl spawn / report / read / send / wait</code> + SQLite + herdr worktree + brief check</td><td>From a shell: spawn a real codex worker in its own worktree, it calls <code>ctl report done</code>, row updates. Kill everything mid-task, restart, fleet intact (B8).</td><td>1 to 1.5 days</td></tr>
+      <tr data-lavish-revision="r2"><td>M3</td><td>Both entry points + watcher + wake queue: <code>overseer</code> spawns the manager; <code>/overseer</code> skill attaches the current session; <code>ctl wakes / ack</code></td><td>You type one request to the manager; a worker appears, finishes, and the manager is woken and reports back without calling <code>wait</code>. Works from both entry points.</td><td>1 day</td></tr>
+      <tr><td>M4</td><td>TUI: fleet + detail from events</td><td>Status badges change live without refresh</td><td>1 to 2 days</td></tr>
+      <tr data-lavish-revision="r4"><td>M3b</td><td>Validation stage: validator agent drives <code>no-mistakes axi run</code> in the task worktree</td><td>A worker commits; a validator starts, no-mistakes opens a PR, CI goes green, task reads <code>shipped</code>, manager is woken</td><td>1 day</td></tr>
+      <tr data-lavish-revision="r5"><td>M4b</td><td>AGENTS pane: tree, spinners, last report, ticker; two-step purge</td><td>Manager row with workers nested under it update live; a finished worker leaves the agents tab automatically</td><td>Half a day</td></tr>
+      <tr><td>M5</td><td>TUI: dispatch view, settings view, answer-blocked flow</td><td>Edit a setting and a rule from the TUI; reload applies</td><td>1 to 2 days</td></tr>
+      <tr><td>M6</td><td>Polish: errors, queueing at cap, cleanup, README</td><td>Kill herdr mid-run and the TUI recovers cleanly</td><td>1 day</td></tr>
+    </tbody>
+  </table></div>
+  <p class="opacity-80">Order is risk-first: M0 and M2 prove the herdr integration before any UI work.</p>
+</section>
+
+<section class="space-y-3">
+  <h2 class="text-2xl font-semibold">8. Risks and failure modes</h2>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>Manager picks the wrong rule.</strong> It is an LLM judgment. Mitigation: show rule index, <code>why</code> and chosen profile in the TUI; allow an explicit <code>--profile</code> override.</li>
+    <li><strong>Blocked workers stall the run.</strong> Approval dialogs need a human. Mitigation: <code>wait</code> returns on <code>blocked</code>; TUI sorts blocked first.</li>
+    <li><strong>Launch flags drift</strong> between CLI versions. Mitigation: adapter table with a startup self-check that runs each harness once.</li>
+    <li><strong>Socket protocol changes</strong> (herdr is protocol 22). Mitigation (G4): read <code>protocol</code> on connect; refuse below 22, warn above.</li>
+    <li><strong>Orphan panes</strong> if overseer crashes. Mitigation: task rows keep pane ids; startup reconciles against <code>agent.list</code>.</li>
+    <li data-lavish-revision="r2"><strong>Manager runs inside herdr too.</strong> Resolved: overseer only runs inside herdr. Outside it (<code>HERDR_ENV</code> unset) it exits with "start herdr first".</li>
+    <li data-lavish-revision="r2"><strong>Wake lands mid-turn.</strong> Typing into a busy Claude pane can garble its input. Mitigation: send only when herdr reads the manager <code>idle</code>; the row stays queued until then.</li>
+    <li data-lavish-revision="r2"><strong>TUI closed means no watcher.</strong> The watcher lives in the TUI process. If you close the TUI, wakes still get written by <code>ctl report</code> but nobody pushes them. Mitigation: the manager prompt says "if no wake for a long time, run <code>ctl wakes</code>"; a detached watcher is a v2 option.</li>
+  </ul>
+</section>
+
+<section class="space-y-3" data-lavish-revision="r1">
+  <h2 class="text-2xl font-semibold">9. Borrowed from firstmate</h2>
+  <p class="opacity-80">Source: <code>~/lladn/project/firstmate</code>. Your <code>dispatch.json</code> is firstmate's <code>config/crew-dispatch.json</code>, and "quota-array-dispatch" is its skill in <code>.agents/skills/quota-array-dispatch/SKILL.md</code>. Firstmate is the same idea built as a bash plus instructions "agent distro": 261 scripts in <code>bin/</code> and a 50 KB <code>AGENTS.md</code>.</p>
+  <h3 class="text-lg font-semibold">Adopt (changes to this plan)</h3>
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>#</th><th>Concept</th><th>Firstmate source</th><th>What overseer does</th></tr></thead>
+    <tbody>
+      <tr><td>B1</td><td><strong>Worker-declared status.</strong> Workers append one line, such as <code>working:</code>, <code>done:</code>, <code>blocked:</code>, <code>needs-decision:</code>, <code>paused:</code> or <code>failed:</code>. herdr's own state counts only as evidence.</td><td><code>bin/fm-classify-lib.sh</code>, <code>docs/architecture.md</code> "Busy state is semantic"</td><td>Add <code>overseer ctl report &lt;task&gt; &lt;verb&gt; "msg"</code>. The worker brief tells the worker to call it. Reason: herdr <code>agent.get</code> reads <em>idle</em> while a worker sits on a long tool call, so idle does not mean done.</td></tr>
+      <tr><td>B2</td><td><strong>Zero-token watcher.</strong> A watcher sleeps on the fleet and wakes the manager only for actionable events.</td><td><code>bin/fm-watch.sh</code>, AGENTS.md section 8</td><td>The TUI process runs a watcher task on herdr events and status reports. On <code>done/blocked/needs-decision/failed/stale</code> it sends one prompt to the manager pane with <code>agent.prompt</code>. The manager no longer burns turns on <code>ctl wait</code>.</td></tr>
+      <tr><td>B3</td><td><strong>Durable wake queue with ack.</strong> Wakes go to disk first. The manager drains them, then acks them.</td><td><code>bin/fm-wake-lib.sh</code>, <code>WAKE_ACK_REQUIRED</code></td><td>A <code>wakes</code> table in SQLite plus <code>ctl wakes</code> and <code>ctl ack &lt;seq&gt;</code>. If the manager dies mid-turn, nothing is lost.</td></tr>
+      <tr><td>B4</td><td><strong>Subscribe, then reconcile.</strong> Subscribe to events first, read current state second, buffer edges in between. Polling stays as a fallback.</td><td><code>docs/herdr-backend.md</code> "Push events and polling fallback"</td><td>Same order in <code>herdr.rs</code>. A slow poll (about 30s) stays as the safety net.</td></tr>
+      <tr><td>B5</td><td><strong>One git worktree per task.</strong></td><td>treehouse, <code>docs/architecture.md</code> "Worktrees"</td><td>Decided: <code>git worktree add</code>, one branch per task, pane in the shared agents tab (L3). Never let workers edit your main checkout.</td></tr>
+      <tr><td>B6</td><td><strong>Written brief before spawn.</strong> Spawn refuses an empty or incomplete brief.</td><td><code>bin/fm-brief.sh</code>, <code>bin/fm-spawn.sh</code></td><td><code>ctl spawn --brief &lt;file&gt;</code> with required sections: task, done-when, delivery (PR, local, report only). The brief also carries the status-report instructions.</td></tr>
+      <tr><td>B7</td><td><strong>Two task shapes.</strong> A <em>ship</em> task changes code. A <em>scout</em> task only writes <code>report.md</code>.</td><td>AGENTS.md section 7</td><td><code>--shape ship|scout</code>. Scouts get read-only intent and a report path.</td></tr>
+      <tr><td>B8</td><td><strong>Restart is a non-event.</strong> State lives on disk and in herdr, and startup reconciles the two.</td><td>VISION.md "A restart is a non-event"</td><td>Already planned. Promote it to an M2 acceptance test: kill everything mid-task, restart, and the fleet is intact.</td></tr>
+      <tr><td>B9</td><td><strong>Session lock.</strong> Only one manager may mutate the fleet. A second session stays read-only.</td><td>AGENTS.md section 3</td><td>A lock file with the pid. A second TUI opens read-only.</td></tr>
+    </tbody>
+  </table></div>
+  <h3 class="text-lg font-semibold">Dispatch details to keep compatible</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li>Firstmate's schema is a superset of yours: <code>preferred_provider</code>, <code>shared_quota</code>, rule <code>approval: "captain"</code>, <code>min_confidence</code>, <code>floor</code>, and profile <code>quota_scope</code>. Overseer should parse all of them, so one file works in both tools. Fields it does not use yet stay inert and get a warning.</li>
+    <li>Routing precedence: explicit override from you, then the best matching rule, then <code>default</code>.</li>
+    <li>The real quota-array-dispatch runs three gates in order: eligibility (model in the harness catalog, credential usable), reasoning-class fit, then runway. Among survivors, <code>preferred_provider</code> narrows the pool and quota-axi's <code>spendPriority</code> ranks. It never downgrades the reasoning class silently.</li>
+    <li>v1 can copy the <code>shared_quota: true</code> path: declared order plus "installed" plus the worker cap, with no quota-axi. v2 adds quota-axi as an optional data source.</li>
+    <li><code>approval: "captain"</code> maps cleanly to the TUI: the spawn waits for you to press <kbd>y</kbd>.</li>
+  </ul>
+  <h3 class="text-lg font-semibold">Leave behind</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>Multi-backend layer</strong> (tmux, zellij, Orca, cmux and more). Overseer is herdr only.</li>
+    <li><strong>Multi-harness primary.</strong> The manager is Claude Code only. Workers can be any herdr kind.</li>
+    <li><strong>Secondmates, Relay (X and Discord), voice, forge integrations, self-update.</strong> All out of scope for v1.</li>
+    <li><strong>Rendered-screen parsing</strong> for busy state. Declared status plus herdr events replace it.</li>
+    <li><strong>The size problem.</strong> Firstmate needs 135 KB of classify logic in bash, which is the evidence that Rust is the right call.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r2">
+  <h2 class="text-2xl font-semibold">10. Decisions</h2>
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>#</th><th>Question</th><th>Decision</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Q1</td><td>How the manager reaches overseer</td><td><code>overseer ctl</code> from its Bash tool. No MCP.</td><td><span class="badge badge-success">locked</span></td></tr>
+      <tr><td>Q2</td><td>Task state store</td><td>SQLite, bundled in the binary (research below)</td><td><span class="badge badge-success">locked</span></td></tr>
+      <tr><td>Q3</td><td>Who launches the manager</td><td>Overseer runs inside herdr only. Two entry points: <code>overseer</code> command or the <code>/overseer</code> skill (below)</td><td><span class="badge badge-success">locked</span></td></tr>
+      <tr><td>Q4</td><td>Array resolution in v1</td><td>Declared order, first harness that is installed and under the worker cap. quota-axi in v2.</td><td><span class="badge badge-success">locked</span></td></tr>
+      <tr><td>Q5</td><td>How the manager learns a worker finished</td><td>Watcher pushes a wake prompt into the manager pane. Durable wake queue with ack.</td><td><span class="badge badge-success">locked</span></td></tr>
+      <tr><td>Q6</td><td>Worktree per task</td><td><code>git worktree add</code>, one branch per task, pane in the agents tab (L3)</td><td><span class="badge badge-success">locked</span></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 class="text-lg font-semibold">Q2 research: how firstmate stores state, and why overseer should not copy it</h3>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h4 class="card-title text-base">Firstmate: plain files</h4>
+      <ul class="list-disc pl-5 space-y-1 text-sm">
+        <li>Wake queue: one file, <code>state/.wake-queue</code>, guarded by <code>state/.wake-queue.lock</code>.</li>
+        <li>Ledgers: JSONL, such as <code>state/fleet-ledger.jsonl</code>.</li>
+        <li>Dozens of marker files per task: <code>.busy-gen</code>, <code>.hash-*</code>, <code>.churn-since-*</code>, <code>.wedge-permanent-*</code>.</li>
+        <li>It uses <code>sqlite3</code> only to read no-mistakes' database, never for its own state.</li>
+      </ul>
+      <p class="text-sm"><strong>The cost:</strong> <code>bin/fm-wake-lib.sh</code> carries hand-written lock helpers, stale-lock detection by pid and start time, and <code>docs/architecture.md</code> describes rollback when a marker write fails and a "rollback-failed" sentinel. That is a home-made transaction system in bash.</p>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h4 class="card-title text-base">Overseer: SQLite (recommended)</h4>
+      <ul class="list-disc pl-5 space-y-1 text-sm">
+        <li><strong>Many writers at once:</strong> the TUI watcher (wakes), the manager (<code>spawn</code>, <code>ack</code>), and every worker (<code>report</code>). SQLite in WAL mode handles this with no lock code of ours.</li>
+        <li><strong>Ack queue is a transaction:</strong> "write wake, then push" and "ack seq 7" are one statement each. No lost or doubled wakes after a crash.</li>
+        <li><strong>No extra install:</strong> <code>rusqlite</code> with the <code>bundled</code> feature compiles SQLite into the binary.</li>
+        <li><strong>Still easy to inspect:</strong> <code>sqlite3 state.db 'select * from wakes'</code>, plus <code>overseer ctl list --json</code>.</li>
+        <li>This is the usual choice for local Rust tools that need durable state shared by several processes.</li>
+      </ul>
+      <p class="text-sm"><strong>JSONL would only win</strong> if one process wrote everything. Here three kinds of process write, so JSONL means rebuilding firstmate's locks.</p>
+    </div></div>
+  </div>
+  <pre class="mockup-code w-full"><code>tasks   (id, name, shape, rule_idx, profile_json, status, workspace_id, pane_id, branch, worktree, brief_path, created_at, updated_at)
+reports (id, task_id, verb, msg, at)              -- every ctl report, append-only
+wakes   (seq, task_id, reason, msg, created_at, pushed_at, acked_at)
+meta    (key, value)                               -- manager_pane_id, schema_version</code></pre>
+
+  <h3 class="text-lg font-semibold">Q3: two entry points</h3>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h4 class="card-title text-base">A. Type <code>overseer</code> in a herdr pane</h4>
+      <ol class="list-decimal pl-5 space-y-1 text-sm">
+        <li>Checks <code>HERDR_ENV=1</code>. Outside herdr: exit with "start herdr first".</li>
+        <li>This pane becomes the TUI.</li>
+        <li><code>pane.split</code> next to it, <code>agent.start</code> Claude Code with the manager system prompt.</li>
+        <li>Stores the manager pane id in <code>meta</code>. The watcher starts.</li>
+      </ol>
+      <pre class="text-xs"><code>+----------- tab ------------+
+| overseer TUI | manager      |
+| (this pane)  | (claude)     |
++--------------+--------------+</code></pre>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h4 class="card-title text-base">B. Run <code>/overseer</code> in a Claude Code session</h4>
+      <ol class="list-decimal pl-5 space-y-1 text-sm">
+        <li>The skill tells this session: "you are the manager", plus the rules and the <code>ctl</code> commands.</li>
+        <li>It runs <code>overseer ctl attach-manager</code>, which registers <code>$HERDR_PANE_ID</code> as the manager.</li>
+        <li>That command splits a pane and starts the TUI there, with no new manager.</li>
+        <li>Same TUI, same watcher. Only who started what differs.</li>
+      </ol>
+      <pre class="text-xs"><code>+----------- tab ------------+
+| manager      | overseer TUI |
+| (this claude)| (new pane)   |
++--------------+--------------+</code></pre>
+    </div></div>
+  </div>
+
+  <h3 class="text-lg font-semibold">Confirmations (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1" data-lavish-revision="r3">
+    <li><strong>C1:</strong> SQLite, bundled.</li>
+    <li><strong>C2:</strong> In entry point B, the session that ran <code>/overseer</code> is the manager; the TUI opens beside it.</li>
+    <li><strong>C3:</strong> Per project (git root). State in <code>~/.local/state/overseer/&lt;project&gt;/</code>, one manager lock per project.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r3">
+  <h2 class="text-2xl font-semibold">11. Live feed pane</h2>
+  <div role="alert" class="alert alert-warning" data-lavish-revision="r5">Superseded by section 14: the feed merges into the AGENTS pane. No separate <code>overseer feed</code> pane, no <code>ui.feed_pane</code> setting.</div>
+  <p class="opacity-80">Your idea: when overseer starts, it can also open a terminal pane below that shows, live and animated, what every worker is doing. Controlled by settings.</p>
+
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">My take: yes, and it is cheap</h3>
+      <ul class="list-disc pl-5 space-y-1 text-sm">
+        <li>Same binary, new mode: <code>overseer feed</code>. Read-only. It reads SQLite and herdr events, the same sources as the TUI, so no new plumbing.</li>
+        <li>On start, overseer runs <code>pane.split --direction down</code> under the TUI and launches <code>overseer feed</code> there.</li>
+        <li>Read-only means it can never break anything. Close it, reopen it, run two of them.</li>
+        <li><strong>The "what is it doing" text is free:</strong> the worker brief already asks workers to call <code>ctl report working "msg"</code> at each step. The feed shows the latest message. Zero tokens.</li>
+        <li>LLM-written summaries of a worker's pane output cost tokens on every refresh. I would leave them for v2, opt-in.</li>
+      </ul>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Sketch</h3>
+<pre class="text-xs"><code>+------------- tab ---------------------------+
+| overseer TUI          | manager (claude)    |
+| (control: fleet,      |                     |
+|  dispatch, settings)  |                     |
+|-----------------------|                     |
+| FEED                  |                     |
+| ⠹ fix-auth   claude  12m  editing auth.ts   |
+| ⠼ news-scan  codex    3m  reading 4 sources |
+| ! lint-fix   grok     8m  BLOCKED: approve? |
+| ✓ rename     pi       done: PR #41          |
+| 14:02 wake #7 -> manager (fix-auth done)    |
++---------------------------------------------+</code></pre>
+      <p class="text-sm opacity-80">Rows: spinner while working, elapsed time, last report. Bottom: ticker of events (spawned, reported, woke manager, acked).</p>
+    </div></div>
+  </div>
+
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>Setting (config.toml)</th><th>Default</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>ui.feed_pane</code></td><td><code>"below"</code></td><td><code>"below"</code>, <code>"right"</code> or <code>"off"</code></td></tr>
+      <tr><td><code>ui.feed_ratio</code></td><td><code>0.35</code></td><td>Share of the split given to the feed</td></tr>
+      <tr><td><code>ui.feed_ticker_lines</code></td><td><code>5</code></td><td>Event lines shown under the worker rows</td></tr>
+    </tbody>
+  </table></div>
+  <p class="opacity-80">Milestone: fits as <strong>M4b</strong>, right after the TUI fleet view (it reuses the same widgets). About half a day.</p>
+
+  <h3 class="text-lg font-semibold">Feed decisions (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>F1:</strong> TUI = control (select, answer blocked, dispatch, settings). Feed = glanceable live view.</li>
+    <li><strong>F2:</strong> Worker self-reports in v1. LLM summaries opt-in in v2.</li>
+    <li><strong>F3:</strong> Status animation: spinners, elapsed timers, blinking BLOCKED, event ticker.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r4">
+  <h2 class="text-2xl font-semibold">12. Gap decisions (locked)</h2>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>Worker permissions:</strong> auto-approve mode, safe because each worker is confined to its own worktree.</li>
+    <li><strong>Ship "done":</strong> a PR exists; you merge; overseer removes the worktree after merge. With validation on, no-mistakes opens the PR (section 13).</li>
+    <li><strong>Manager role:</strong> plans, dispatches, reviews. Never edits code.</li>
+    <li><strong>dispatch.json:</strong> points at firstmate's <code>config/crew-dispatch.json</code>, one file for both tools.</li>
+    <li><strong>Code location:</strong> <code>~/lladn/project/overseer</code> with <code>git init</code>.</li>
+    <li><strong>Defaults:</strong> briefs in the state dir, queue auto-starts when a slot frees, manager restartable from SQLite, <code>cargo install</code> plus <code>overseer install-skill</code>. Out of v1: cost tracking, remote machines, LLM summaries.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r4">
+  <h2 class="text-2xl font-semibold">13. Validation stage: no-mistakes (default on)</h2>
+  <p class="opacity-80">After a ship worker finishes, overseer starts a second agent, the validator, in the same worktree. It drives <code>no-mistakes axi run</code>, which reviews, tests, lints, pushes, opens the PR, and watches CI.</p>
+  <ol class="steps steps-vertical md:steps-horizontal w-full">
+    <li class="step step-primary">Worker commits, reports done</li>
+    <li class="step step-primary">Worker agent stops (slot freed)</li>
+    <li class="step step-primary">Validator starts in same worktree</li>
+    <li class="step step-primary">no-mistakes axi run --intent</li>
+    <li class="step step-primary">Validator drives gates</li>
+    <li class="step step-primary">PR + CI green: task done, wake manager</li>
+  </ol>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Why a separate agent</h3>
+      <ul class="list-disc pl-5 space-y-1 text-sm">
+        <li>Fresh eyes: the validator did not write the code.</li>
+        <li>The worker's context stays small, and it can be stopped as soon as it commits.</li>
+        <li>The validator can use a different harness or model from the worker.</li>
+      </ul>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Concrete changes to the plan</h3>
+      <ul class="list-disc pl-5 space-y-1 text-sm">
+        <li>Task status gains <code>validating</code> between <code>done</code> (worker) and <code>shipped</code> (PR open, CI green).</li>
+        <li>The worker brief says "commit only, do not push or open a PR" when validation is on.</li>
+        <li><code>--intent</code> comes from the brief's task and done-when sections.</li>
+        <li>Scout tasks skip validation: they change no code.</li>
+        <li>Off switch: <code>validation.tool = "no-mistakes" | "none"</code> in config.toml, plus <code>ctl spawn --no-validate</code> per task.</li>
+        <li>Borrow firstmate's <code>bin/fm-nm-run-lib.sh</code> rules for matching a run to a branch and head.</li>
+        <li>New milestone <strong>M3b</strong>, about 1 day.</li>
+      </ul>
+    </div></div>
+  </div>
+  <h3 class="text-lg font-semibold">Validation decisions (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>V1:</strong> optional <code>validator</code> profile in dispatch.json, falling back to the manager's harness.</li>
+    <li><strong>V2:</strong> repo without <code>no-mistakes init</code>: warn, the worker opens the PR itself, TUI shows "run no-mistakes init".</li>
+    <li><strong>V3:</strong> the validator answers gates; only unclear ones go to the manager, then to you.</li>
+    <li><strong>V4:</strong> the validator counts toward <code>max_workers</code>.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r5">
+  <h2 class="text-2xl font-semibold">14. Layout v2: AGENTS pane and agents tab</h2>
+  <p class="opacity-80">Your proposal: no extra TUI or feed panes. The manager is the main pane, one AGENTS pane drops down below it with a tree of active workers, and workers live in one agents tab and get purged when done.</p>
+  <div class="grid gap-3 md:grid-cols-2">
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Tab 1: manager + AGENTS</h3>
+      <pre class="mockup-code w-full"><code>+------------- tab 1 --------------+
+| manager (claude)                 |
+|                                  |
+|----------------------------------|
+| AGENTS                           |
+| v manager            idle        |
+|   ⠹ fix-auth  claude 12m editing |
+|   ! lint-fix  grok    8m BLOCKED |
+|   ✓ rename    pi     done (purge)|
+| 14:02 wake #7 -&gt; manager         |
++----------------------------------+</code></pre>
+    </div></div>
+    <div class="card card-border bg-base-200"><div class="card-body">
+      <h3 class="card-title text-base">Tab 2: agents</h3>
+      <pre class="mockup-code w-full"><code>workspace: overseer
+  tab 1: manager + AGENTS pane
+  tab 2: agents
+     [fix-auth][lint-fix][rename]
+     one pane per worker,
+     cwd = its own git worktree</code></pre>
+      <p>You open tab 2 only to watch or step into a worker. <kbd class="kbd kbd-sm">enter</kbd> on a tree row focuses that pane.</p>
+    </div></div>
+  </div>
+  <h3 class="text-lg font-semibold">Layout decisions (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>L1:</strong> One overseer pane (AGENTS) split below the manager. It merges the old TUI (section 5) and feed (section 11). Dispatch and settings views open by key inside it.</li>
+    <li><strong>L2:</strong> All workers run as panes in one <code>agents</code> tab in the same workspace. Created with <code>tab create</code> / <code>pane split --cwd &lt;worktree&gt; --env OVERSEER_STATE=... --env OVERSEER_TASK=...</code>.</li>
+    <li><strong>L3:</strong> Worktrees come from plain <code>git worktree add</code>, not <code>herdr worktree create</code> (that opens a new workspace, which L2 avoids). This replaces Q6 and B5's mechanism; one branch per task stays.</li>
+    <li><strong>L4:</strong> Two-step purge. Worker done: close its pane and agent, free the slot, drop it from the tree. Ship task merged: <code>git worktree remove</code> and delete the branch. Scout tasks purge fully on done.</li>
+    <li><strong>L5:</strong> The <code>--env</code> vars also fix the worktree state-path gap: <code>ctl report</code> reads <code>OVERSEER_STATE</code> and <code>OVERSEER_TASK</code>, never guesses from the git root.</li>
+  </ul>
+  <h3 class="text-lg font-semibold" data-lavish-revision="r6">Gap decisions round 2 (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1" data-lavish-revision="r6">
+    <li><strong>G1:</strong> Merge detection: the watcher polls <code>gh pr view &lt;branch&gt; --json state</code> every <code>cleanup.merge_poll_s</code> (default 300) for tasks in <code>shipped</code>. Merged: L4 step 2 runs.</li>
+    <li><strong>G2:</strong> Worker auto-approve accepted for v1. Known risk: a worktree is not a sandbox; a worker can touch files outside it. Sandbox flags are a v2 option.</li>
+    <li><strong>G3:</strong> Queue and wakes drain only while the AGENTS pane runs. Accepted for v1; reports still land in SQLite and drain on next start.</li>
+    <li><strong>G4:</strong> Protocol check: refuse below 22, warn above.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r6">
+  <h2 class="text-2xl font-semibold">15. Build phases and file structure</h2>
+
+  <h3 class="text-lg font-semibold">File structure strategy: 5 rules</h3>
+  <ol class="list-decimal pl-5 space-y-1">
+    <li><strong>One file per domain noun.</strong> <code>herdr</code>, <code>dispatch</code>, <code>store</code>, <code>git</code>. The file name tells you what lives there.</li>
+    <li><strong>Grow, don't pre-split.</strong> A file becomes a folder (<code>x.rs</code> to <code>x/mod.rs</code> + parts) only when it passes about 400 lines or gains a second clear job. No empty folders "for later".</li>
+    <li><strong>Two layers, one direction.</strong> Core (<code>herdr, dispatch, harness, config, store, git</code>) never imports apps. Apps (<code>ctl, watcher, ui</code>) call core. This is what keeps it scalable: a new app reuses core untouched.</li>
+    <li><strong>No traits until two implementations exist.</strong> The one exception is the herdr socket path, which tests point at a fake server through config, not a trait.</li>
+    <li><strong>Single crate.</strong> <code>lib.rs</code> lists modules so <code>tests/</code> can reach them; <code>main.rs</code> is only clap parsing. Workspace split only if a module is reused elsewhere.</li>
+  </ol>
+
+  <h3 class="text-lg font-semibold">Target tree (end of P8)</h3>
+  <pre class="mockup-code w-full"><code>overseer/
+  Cargo.toml
+  dispatch.schema.json        editor autocomplete for dispatch.json
+  src/
+    main.rs                   clap: no args = start, "ctl ..." = subcommands
+    lib.rs                    mod list only
+    -- core --
+    herdr.rs                  socket client, request/response, event stream, protocol check
+    config.rs                 config.toml load/save, defaults
+    dispatch.rs               parse, validate, resolve rule -&gt; profile
+    harness.rs                adapter table: harness -&gt; herdr kind + launch args
+    store.rs                  SQLite: schema, tasks, reports, wakes, meta
+    git.rs                    worktree add/remove, gh pr view
+    -- apps --
+    ctl.rs                    every ctl subcommand (spawn, report, wakes, ack, read, send, list, wait)
+    watcher.rs                events + reports -&gt; wakes, queue, purge, merge poll
+    start.rs                  entry points A and B: layout, spawn manager, lock
+    ui/
+      mod.rs                  app loop, key handling
+      tree.rs                 AGENTS tree + ticker
+      dispatch.rs             rules view + dry-run
+      settings.rs             config editor
+    prompts/
+      manager.md              include_str!
+      worker_footer.md
+      validator.md
+  skill/overseer/SKILL.md     /overseer entry point B
+  tests/
+    fake_herdr.rs             tiny fake socket server
+    dispatch.rs               resolver cases from your real dispatch.json
+    spawn_restart.rs          B8: kill mid-task, restart, fleet intact</code></pre>
+  <p class="opacity-80">17 source files at the end. <code>ui/</code> is the only folder because it has 4 known views from day one. If <code>ctl.rs</code> passes 400 lines, it becomes <code>ctl/</code> with <code>spawn.rs</code> split out first.</p>
+
+  <h3 class="text-lg font-semibold">Phases</h3>
+  <p class="opacity-80">Risk-first: prove herdr integration (P1, P3) before any UI. Each phase ends with something you can run.</p>
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>Phase</th><th>Milestone</th><th>Files added or grown</th><th>Done when</th><th>Estimate</th></tr></thead>
+    <tbody>
+      <tr><td>P0 Setup</td><td>-</td><td><code>Cargo.toml, main.rs, lib.rs</code>, git init</td><td><code>cargo build</code>, <code>clippy -D warnings</code>, <code>test</code> all pass on an empty binary</td><td>30 min</td></tr>
+      <tr><td>P1 herdr spike</td><td>M0</td><td><code>herdr.rs</code></td><td>Prints live agent list and streams events; refuses protocol &lt; 22</td><td>1 to 2 hours</td></tr>
+      <tr><td>P2 Dispatch</td><td>M1</td><td><code>config.rs, dispatch.rs, harness.rs, tests/dispatch.rs</code>, schema</td><td>Your firstmate dispatch.json validates; dry-run resolves all rules and default</td><td>Half a day</td></tr>
+      <tr><td>P3 Spawn</td><td>M2</td><td><code>store.rs, git.rs, ctl.rs</code>, <code>prompts/worker_footer.md</code>, <code>tests/fake_herdr.rs, spawn_restart.rs</code></td><td>From a shell: real codex worker spawns in its worktree pane in the agents tab, calls <code>ctl report done</code>; kill and restart, fleet intact</td><td>1 to 1.5 days</td></tr>
+      <tr><td>P4 Manager loop</td><td>M3</td><td><code>start.rs, watcher.rs</code>, <code>prompts/manager.md</code>, <code>skill/</code></td><td>One request to the manager: worker appears, finishes, manager is woken and reports back. Both entry points</td><td>1 day</td></tr>
+      <tr><td>P5 AGENTS pane</td><td>M4 + M4b</td><td><code>ui/mod.rs, ui/tree.rs</code></td><td>Tree updates live; finished worker leaves the agents tab (L4 step 1)</td><td>1.5 to 2 days</td></tr>
+      <tr><td>P6 Validation</td><td>M3b</td><td><code>prompts/validator.md</code>, grows <code>watcher.rs, git.rs</code></td><td>Worker commits, validator runs no-mistakes, PR + CI green, task <code>shipped</code>; merge detected via gh (G1), worktree removed</td><td>1 day</td></tr>
+      <tr><td>P7 Views</td><td>M5</td><td><code>ui/dispatch.rs, ui/settings.rs</code></td><td>Edit a setting and a rule from the pane; answer a blocked worker; reload applies</td><td>1 to 2 days</td></tr>
+      <tr><td>P8 Polish</td><td>M6</td><td>README, error messages</td><td>Kill herdr mid-run, pane recovers; queue at cap works</td><td>1 day</td></tr>
+    </tbody>
+  </table></div>
+  <p class="opacity-80">Total: about 7 to 10 working days. Each phase runs through no-mistakes before the next starts.</p>
+</section>
+
+</main>
+</body>
+</html>
