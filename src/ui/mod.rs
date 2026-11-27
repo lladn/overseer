@@ -1,0 +1,188 @@
+//! The AGENTS pane: a ratatui view over tasks and herdr, ticking the watcher on events.
+
+mod tree;
+
+use crate::config;
+use crate::herdr::{Client, Events};
+use crate::store::Store;
+use crate::watcher::{self, TickCfg};
+use anyhow::{Result, bail};
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use serde_json::json;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tree::Row;
+
+const TICKER_LINES: usize = 5;
+const FALLBACK_TICK: Duration = Duration::from_secs(30);
+
+enum Msg {
+    Key(KeyEvent),
+    Herdr,
+    /// The stream with this id ended or failed.
+    StreamEnded(u64),
+}
+
+/// The live herdr subscription: the pane set it covers and a handle to shut it down.
+struct Sub {
+    id: u64,
+    panes: Vec<String>,
+    closer: UnixStream,
+}
+
+pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<()> {
+    let mut store = Store::open(db)?;
+    store.reset_unacked_pushes()?;
+    let tc = TickCfg {
+        exe: std::env::current_exe()?.to_string_lossy().into_owned(),
+        repo: repo.to_path_buf(),
+        stale_after_s: cfg.limits.task_timeout_s,
+        close_done_panes: cfg.cleanup.close_done_panes,
+    };
+    let mut term = ratatui::init();
+    let r = event_loop(&mut term, c, &mut store, &tc);
+    ratatui::restore();
+    r
+}
+
+fn say(ticker: &mut Vec<String>, store: &Store, line: String) {
+    ticker.push(format!("{} {line}", store.clock().unwrap_or_default()));
+    if ticker.len() > TICKER_LINES {
+        ticker.remove(0);
+    }
+}
+
+fn watch(events: Events, id: u64, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        for e in events {
+            if e.is_err() || tx.send(Msg::Herdr).is_err() {
+                break;
+            }
+        }
+        let _ = tx.send(Msg::StreamEnded(id));
+    });
+}
+
+fn event_loop(
+    term: &mut DefaultTerminal,
+    c: &Client,
+    store: &mut Store,
+    tc: &TickCfg,
+) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let keys = tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(e) = event::read() {
+            if let Event::Key(k) = e
+                && k.kind == KeyEventKind::Press
+                && keys.send(Msg::Key(k)).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut ticker = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
+    let (mut manager, mut manager_status) = (None::<String>, "?".to_string());
+    let mut sub: Option<Sub> = None;
+    let mut next_id = 0;
+    let mut sel = 0;
+    let mut frame = 0;
+    let mut dirty = true;
+    let mut last_tick = Instant::now();
+    let mut version = store.data_version()?;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Key(k)) => match k.code {
+                KeyCode::Char('q') => return Ok(()),
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                KeyCode::Char('j') | KeyCode::Down => sel = (sel + 1).min(rows.len()),
+                KeyCode::Char('k') | KeyCode::Up => sel = sel.saturating_sub(1),
+                KeyCode::Enter => {
+                    let pane = match sel {
+                        0 => manager.clone(),
+                        n => rows[n - 1].pane.clone(),
+                    };
+                    if let Some(p) = pane
+                        && let Err(e) = c.call("agent.focus", json!({"target": p}))
+                    {
+                        say(&mut ticker, store, format!("focus failed: {e:#}"));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Msg::Herdr) => dirty = true,
+            Ok(Msg::StreamEnded(id)) => {
+                if sub.as_ref().is_some_and(|s| s.id == id) {
+                    sub = None;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
+        }
+        let v = store.data_version()?;
+        dirty |= v != version;
+        version = v;
+        if dirty || last_tick.elapsed() >= FALLBACK_TICK {
+            dirty = false;
+            last_tick = Instant::now();
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+            match watcher::tick(c, store, tc, now) {
+                Ok(lines) => lines.into_iter().for_each(|l| say(&mut ticker, store, l)),
+                Err(e) => say(&mut ticker, store, format!("tick failed: {e:#}")),
+            }
+            let agents = c.agents().unwrap_or_default();
+            manager = store.meta("manager_pane_id")?;
+            manager_status = (agents.iter())
+                .find(|a| Some(&a.pane_id) == manager.as_ref())
+                .map_or("?".into(), |a| a.agent_status.clone());
+            rows.clear();
+            for t in store.tasks()? {
+                if t.pane_id.is_some() || t.status == "starting" {
+                    let note = store.reports(t.id)?.pop().map(|r| r.1).unwrap_or_default();
+                    rows.push(Row::new(&t, &agents, note, now));
+                }
+            }
+            sel = sel.min(rows.len());
+            let mut panes: Vec<String> = (manager.iter())
+                .chain(rows.iter().filter_map(|r| r.pane.as_ref()))
+                .cloned()
+                .collect();
+            panes.sort();
+            panes.dedup();
+            if sub.as_ref().is_none_or(|s| s.panes != panes) {
+                let mut subs = vec![
+                    json!({"type": "pane.closed"}),
+                    json!({"type": "tab.closed"}),
+                    json!({"type": "pane.agent_detected"}),
+                ];
+                subs.extend(
+                    panes
+                        .iter()
+                        .map(|p| json!({"type": "pane.agent_status_changed", "pane_id": p})),
+                );
+                match c.subscribe(subs).and_then(|ev| Ok((ev.closer()?, ev))) {
+                    Ok((closer, ev)) => {
+                        if let Some(old) = sub.take() {
+                            let _ = old.closer.shutdown(Shutdown::Both);
+                        }
+                        next_id += 1;
+                        watch(ev, next_id, tx.clone());
+                        sub = Some(Sub {
+                            id: next_id,
+                            panes,
+                            closer,
+                        });
+                    }
+                    Err(e) => say(&mut ticker, store, format!("subscribe failed: {e:#}")),
+                }
+            }
+        }
+        frame += 1;
+        term.draw(|f| tree::render(f, f.area(), &manager_status, &rows, &ticker, sel, frame))?;
+    }
+}

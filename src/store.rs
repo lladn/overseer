@@ -98,6 +98,26 @@ impl Store {
         Ok(())
     }
 
+    pub fn clear_pane(&self, id: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE tasks SET pane_id = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Changes when another connection commits (not on our own commits).
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.db.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    /// Local time of day, `HH:MM:SS`.
+    pub fn clock(&self) -> Result<String> {
+        Ok(self
+            .db
+            .query_row("SELECT strftime('%H:%M:%S','now','localtime')", [], |r| {
+                r.get(0)
+            })?)
+    }
+
     pub fn set_brief(&self, id: i64, path: &Path) -> Result<()> {
         self.db.execute(
             "UPDATE tasks SET brief_path = ?2 WHERE id = ?1",

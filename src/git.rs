@@ -59,3 +59,10 @@ pub fn worktree_add(root: &Path, name: &str) -> Result<(PathBuf, String)> {
     )?;
     Ok((path, branch))
 }
+
+/// Remove a worktree and its branch.
+pub fn worktree_remove(root: &Path, path: &str, branch: &str) -> Result<()> {
+    git(root, &["worktree", "remove", "--force", path])?;
+    git(root, &["branch", "-D", branch])?;
+    Ok(())
+}

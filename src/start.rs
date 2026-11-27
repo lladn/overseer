@@ -3,7 +3,7 @@
 use crate::dispatch::{self, Dispatch, Profile};
 use crate::herdr::Client;
 use crate::store::Store;
-use crate::{config, git, harness, store, watcher};
+use crate::{config, git, harness, store, ui};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::fs::{File, TryLockError};
@@ -132,8 +132,8 @@ pub fn start() -> Result<()> {
         println!("manager started in pane {new}");
     }
     drop(store);
-    // `lock` stays alive until the watcher returns, which is the life of the process
-    let r = watcher::run(&c, &db, cfg.limits.task_timeout_s);
+    // `lock` stays alive until the UI returns, which is the life of the process
+    let r = ui::run(&c, &db, &repo, &cfg);
     drop(lock);
     r
 }

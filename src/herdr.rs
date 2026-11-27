@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -38,7 +38,7 @@ pub struct Client {
 }
 
 pub struct Events {
-    lines: Lines<BufReader<UnixStream>>,
+    reader: BufReader<UnixStream>,
 }
 
 impl Client {
@@ -100,9 +100,7 @@ impl Client {
         if result["type"] != "subscription_started" {
             bail!("herdr events.subscribe: unexpected ack: {}", line.trim());
         }
-        Ok(Events {
-            lines: reader.lines(),
-        })
+        Ok(Events { reader })
     }
 }
 
@@ -119,15 +117,23 @@ fn parse_reply(method: &str, line: &str) -> Result<Value> {
     Ok(v["result"].take())
 }
 
+impl Events {
+    /// A handle to `shutdown` so the thread blocked in `next` ends.
+    pub fn closer(&self) -> Result<UnixStream> {
+        Ok(self.reader.get_ref().try_clone()?)
+    }
+}
+
 impl Iterator for Events {
     type Item = Result<Event>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let line = self.lines.next()?;
-        Some(
-            line.map_err(Into::into)
-                .and_then(|l| Ok(serde_json::from_str(&l)?)),
-        )
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(serde_json::from_str(&line).map_err(Into::into)),
+            Err(e) => Some(Err(e.into())),
+        }
     }
 }
 

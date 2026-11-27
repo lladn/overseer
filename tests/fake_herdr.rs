@@ -51,7 +51,7 @@ impl Fake {
                         {"pane_id": "w1:p2", "tab_id": "w1:t2"},
                         {"pane_id": "w1:p3", "tab_id": "w1:t2"}]}),
                     "pane.split" => json!({"pane": {"pane_id": "w1:p9"}}),
-                    "agent.start" | "agent.prompt" => json!({}),
+                    "agent.start" | "agent.prompt" | "pane.close" | "agent.focus" => json!({}),
                     "agent.get" => {
                         let s = st.lock().unwrap().clone();
                         json!({"agent": {"agent_status": s, "interactive_ready": true}})
