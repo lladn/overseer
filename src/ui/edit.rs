@@ -41,7 +41,7 @@ pub fn open(c: &Client, own_pane: &str, repo: &Path, path: &Path) -> Result<()> 
     }
     let r = c.call(
         "pane.split",
-        json!({"target_pane_id": own_pane, "direction": "down", "cwd": repo}),
+        json!({"target_pane_id": own_pane, "direction": "down", "cwd": repo, "focus": true}),
     )?;
     let pane = r["pane"]["pane_id"].as_str();
     let pane = pane.context("herdr reply has no pane_id")?;

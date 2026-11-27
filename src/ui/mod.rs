@@ -158,11 +158,15 @@ fn event_loop(
                     }
                 }
                 KeyCode::Char('a') => {
-                    let blocked = (rows.iter())
-                        .find(|r| matches!(r.status.as_str(), "blocked" | "needs-decision"));
-                    match blocked.and_then(|r| r.pane.as_ref().map(|p| (&r.name, p))) {
+                    let blocked = rows.iter().enumerate().find_map(|(i, r)| {
+                        let p = r.pane.as_ref()?;
+                        matches!(r.status.as_str(), "blocked" | "needs-decision")
+                            .then_some((i, &r.name, p))
+                    });
+                    match blocked {
                         None => say(&mut ticker, store, "no blocked worker".into()),
-                        Some((name, p)) => {
+                        Some((i, name, p)) => {
+                            sel = i + 1;
                             if let Err(e) = c.call("agent.focus", json!({"target": p})) {
                                 say(&mut ticker, store, format!("{name}: focus failed: {e:#}"));
                             }
