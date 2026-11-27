@@ -1,9 +1,264 @@
 //! `overseer ctl` subcommands.
 
 use crate::dispatch::{self, Target};
-use crate::{config, harness};
-use anyhow::{Result, bail};
-use std::path::PathBuf;
+use crate::herdr::Client;
+use crate::store::{NewTask, Store, Task};
+use crate::{config, git, harness, store};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const FOOTER: &str = include_str!("prompts/worker_footer.md");
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const VERBS: &[&str] = &[
+    "working",
+    "paused",
+    "done",
+    "blocked",
+    "needs-decision",
+    "failed",
+];
+
+pub struct SpawnReq {
+    pub name: String,
+    pub shape: String,
+    /// "2" or "default"
+    pub rule: String,
+    pub profile_json: String,
+    pub kind: String,
+    pub args: Vec<String>,
+    pub brief: PathBuf,
+}
+
+pub struct SpawnArgs {
+    pub rule: String,
+    pub shape: String,
+    pub name: String,
+    pub brief: PathBuf,
+}
+
+/// Run inside herdr: spawn a worker for the current repo and print its JSON.
+pub fn spawn(a: SpawnArgs) -> Result<()> {
+    let workspace = match (
+        std::env::var("HERDR_ENV"),
+        std::env::var("HERDR_WORKSPACE_ID"),
+    ) {
+        (Ok(e), Ok(w)) if e == "1" => w,
+        _ => bail!("run inside herdr (HERDR_ENV=1 and HERDR_WORKSPACE_ID must be set)"),
+    };
+    let repo = git::root(&std::env::current_dir()?)?;
+    let cfg = config::load()?;
+    let (d, warnings) = dispatch::load(&dispatch::find(&cfg)?)?;
+    for w in &warnings {
+        eprintln!("warn: {w}");
+    }
+    let target = match a.rule.as_str() {
+        "default" => Target::Default,
+        n => Target::Rule(n.parse().with_context(|| format!("bad --rule {n:?}"))?),
+    };
+    let r = d.resolve(target, harness::installed)?;
+    for w in &r.launch.warnings {
+        eprintln!("warn: {w}");
+    }
+    let profile = json!({
+        "harness": r.profile.harness, "model": r.profile.model, "effort": r.profile.effort,
+    });
+    let req = SpawnReq {
+        name: a.name,
+        shape: a.shape,
+        rule: a.rule,
+        profile_json: profile.to_string(),
+        kind: r.launch.kind.to_string(),
+        args: r.launch.args,
+        brief: a.brief,
+    };
+    let db = store::state_dir(&repo)?.join("state.db");
+    let max = cfg.limits.max_workers;
+    let t = spawn_task(&Client::from_env()?, &db, &repo, &workspace, &req, max)?;
+    println!(
+        "{}",
+        json!({
+            "task": format!("t_{}", t.id), "name": t.name, "profile": profile,
+            "branch": t.branch, "worktree": t.worktree, "pane": t.pane_id,
+        })
+    );
+    Ok(())
+}
+
+/// Brief must have `task`, `done when` and `delivery` headings.
+fn check_brief(text: &str) -> Result<()> {
+    let heads: Vec<String> = (text.lines())
+        .filter(|l| l.trim_start().starts_with('#'))
+        .map(|l| l.trim_start_matches(['#', ' ', '\t']).trim().to_lowercase())
+        .collect();
+    let missing: Vec<_> = [
+        ("task", "task"),
+        ("done when", "done-when"),
+        ("delivery", "delivery"),
+    ]
+    .iter()
+    .filter(|(a, b)| !heads.iter().any(|h| h == a || h == b))
+    .map(|(a, _)| *a)
+    .collect();
+    if !missing.is_empty() {
+        bail!("brief is missing heading(s): {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+fn valid_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn spawn_task(
+    c: &Client,
+    db: &Path,
+    repo: &Path,
+    workspace: &str,
+    req: &SpawnReq,
+    max_workers: u32,
+) -> Result<Task> {
+    if !valid_name(&req.name) {
+        bail!("bad name {:?}: use [a-z0-9][a-z0-9-]*", req.name);
+    }
+    if !matches!(req.shape.as_str(), "ship" | "scout") {
+        bail!("bad shape {:?}: use ship or scout", req.shape);
+    }
+    let brief = std::fs::read_to_string(&req.brief)
+        .with_context(|| format!("reading {}", req.brief.display()))?;
+    check_brief(&brief)?;
+    let mut store = Store::open(db)?;
+    if store.active_count()? >= max_workers {
+        bail!("at max_workers ({max_workers}); queueing lands in a later phase");
+    }
+    let (worktree, branch) = git::worktree_add(repo, &req.name)?;
+    let wt = worktree.to_string_lossy();
+    let id = store.insert_task(&NewTask {
+        name: &req.name,
+        shape: &req.shape,
+        rule: &req.rule,
+        profile_json: &req.profile_json,
+        branch: &branch,
+        worktree: &wt,
+    })?;
+    let task = format!("t_{id}");
+    let state = db.parent().context("db has no parent dir")?;
+    let reports = state.join("reports");
+    std::fs::create_dir_all(&reports)?;
+    std::fs::create_dir_all(state.join("briefs"))?;
+    let footer = FOOTER
+        .replace("{overseer}", &std::env::current_exe()?.to_string_lossy())
+        .replace("{task}", &task)
+        .replace("{shape}", &req.shape)
+        .replace(
+            "{report_path}",
+            &reports.join(format!("{task}.md")).to_string_lossy(),
+        );
+    let brief_path = state.join("briefs").join(format!("{task}.md"));
+    std::fs::write(&brief_path, format!("{brief}\n\n{footer}"))?;
+    store.set_brief(id, &brief_path)?;
+
+    let env = json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task});
+    let pane = open_pane(c, workspace, &wt, &env)?;
+    store.set_pane(id, workspace, &pane)?;
+    c.call(
+        "agent.start",
+        json!({"pane_id": pane, "name": req.name, "kind": req.kind, "args": req.args}),
+    )?;
+    let start = Instant::now();
+    loop {
+        let a = c.call("agent.get", json!({"target": pane}))?;
+        if a["agent"]["interactive_ready"] == true {
+            break;
+        }
+        if start.elapsed() > READY_TIMEOUT {
+            let msg = format!(
+                "harness not ready after 60s (herdr status: {})",
+                a["agent"]["agent_status"].as_str().unwrap_or("?")
+            );
+            store.report(id, "blocked", &msg)?;
+            bail!("{msg}; pane {pane} left for you");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let text = format!(
+        "Your overseer brief is at {}. Read it fully and follow it.",
+        brief_path.display()
+    );
+    c.call("agent.prompt", json!({"target": pane, "text": text}))?;
+    store.report(id, "working", "spawned")?;
+    (store.tasks()?.into_iter())
+        .find(|t| t.id == id)
+        .context("task vanished")
+}
+
+/// Pane for a new worker: a new `agents` tab, or a split of its last pane.
+fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<String> {
+    let tabs = c.call("tab.list", json!({"workspace_id": workspace}))?;
+    let tab = (tabs["tabs"].as_array()).and_then(|t| t.iter().find(|t| t["label"] == "agents"));
+    let Some(tab) = tab else {
+        let r = c.call(
+            "tab.create",
+            json!({"workspace_id": workspace, "label": "agents", "cwd": cwd, "env": env, "focus": false}),
+        )?;
+        return pane_id(&r["root_pane"]);
+    };
+    let panes = c.call("pane.list", json!({"workspace_id": workspace}))?;
+    let last = (panes["panes"].as_array())
+        .and_then(|p| p.iter().rfind(|p| p["tab_id"] == tab["tab_id"]))
+        .context("agents tab has no panes")?;
+    let r = c.call(
+        "pane.split",
+        json!({"target_pane_id": last["pane_id"], "direction": "right", "cwd": cwd, "env": env, "focus": false}),
+    )?;
+    pane_id(&r["pane"])
+}
+
+fn pane_id(v: &Value) -> Result<String> {
+    let id = v["pane_id"].as_str();
+    Ok(id.context("herdr reply has no pane_id")?.to_string())
+}
+
+/// Worker-side: task and db come from the env set at spawn.
+pub fn report(verb: &str, msg: &str) -> Result<()> {
+    if !VERBS.contains(&verb) {
+        bail!("bad verb {verb:?}: use one of {}", VERBS.join(", "));
+    }
+    let var = |k| std::env::var(k).with_context(|| format!("{k} is not set"));
+    let id = store::parse_task_id(&var("OVERSEER_TASK")?)?;
+    Store::open(Path::new(&var("OVERSEER_STATE")?))?.report(id, verb, msg)
+}
+
+pub fn list() -> Result<()> {
+    let db = match std::env::var_os("OVERSEER_STATE") {
+        Some(p) => PathBuf::from(p),
+        None => store::state_dir(&git::root(&std::env::current_dir()?)?)?.join("state.db"),
+    };
+    let c = Client::from_env()?;
+    println!("{}", serde_json::to_string_pretty(&list_json(&c, &db)?)?);
+    Ok(())
+}
+
+/// Tasks plus a `herdr` field: agent status, "gone" if the pane has no agent, null if herdr is down.
+pub fn list_json(c: &Client, db: &Path) -> Result<Value> {
+    let tasks = Store::open(db)?.tasks()?;
+    let agents = c.agents().map_err(|e| eprintln!("warn: {e:#}")).ok();
+    let rows = tasks.iter().map(|t| {
+        let mut v = serde_json::to_value(t).unwrap_or_default();
+        v["herdr"] = match (&agents, &t.pane_id) {
+            (Some(a), Some(p)) => a
+                .iter()
+                .find(|a| &a.pane_id == p)
+                .map_or("gone".into(), |a| a.agent_status.clone().into()),
+            _ => Value::Null,
+        };
+        v
+    });
+    Ok(Value::Array(rows.collect()))
+}
 
 pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
     let path = match path {

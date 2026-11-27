@@ -27,6 +27,22 @@ enum Ctl {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Create a worktree and start a worker for a brief (run inside herdr)
+    Spawn {
+        /// Dispatch rule index or "default"
+        #[arg(long)]
+        rule: String,
+        #[arg(long, default_value = "ship", value_parser = ["ship", "scout"])]
+        shape: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        brief: PathBuf,
+    },
+    /// Worker status report (task and state come from env)
+    Report { verb: String, msg: String },
+    /// Show all tasks reconciled against herdr
+    List,
 }
 
 fn main() {
@@ -35,9 +51,22 @@ fn main() {
             eprintln!("overseer: nothing to run yet (phase P0)");
             Ok(())
         }
-        Some(Cmd::Ctl {
-            cmd: Ctl::Dispatch { path },
-        }) => overseer::ctl::dispatch(path),
+        Some(Cmd::Ctl { cmd }) => match cmd {
+            Ctl::Dispatch { path } => overseer::ctl::dispatch(path),
+            Ctl::Spawn {
+                rule,
+                shape,
+                name,
+                brief,
+            } => overseer::ctl::spawn(overseer::ctl::SpawnArgs {
+                rule,
+                shape,
+                name,
+                brief,
+            }),
+            Ctl::Report { verb, msg } => overseer::ctl::report(&verb, &msg),
+            Ctl::List => overseer::ctl::list(),
+        },
     };
     if let Err(e) = r {
         eprintln!("error: {e:#}");

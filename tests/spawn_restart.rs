@@ -1,0 +1,159 @@
+#[path = "fake_herdr.rs"]
+mod fake_herdr;
+
+use fake_herdr::Fake;
+use overseer::ctl::{SpawnReq, list_json, spawn_task};
+use overseer::herdr::Client;
+use overseer::store::Store;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const BRIEF: &str = "# Task\nx\n## Done when\ny\n## Delivery\nz\n";
+
+/// Temp dir holding a git repo with one commit, a state dir and a fake herdr.
+struct Env {
+    dir: PathBuf,
+    repo: PathBuf,
+    db: PathBuf,
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let s = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(s.success(), "git {args:?}");
+}
+
+fn env(name: &str) -> Env {
+    let dir = std::env::temp_dir().join(format!("overseer-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let repo = repo.canonicalize().unwrap();
+    std::fs::write(dir.join("brief.md"), BRIEF).unwrap();
+    let db = dir.join("state/state.db");
+    Env { dir, repo, db }
+}
+
+fn req(e: &Env, name: &str) -> SpawnReq {
+    SpawnReq {
+        name: name.into(),
+        shape: "ship".into(),
+        rule: "default".into(),
+        profile_json: "{}".into(),
+        kind: "claude".into(),
+        args: vec!["--model".into(), "m".into()],
+        brief: e.dir.join("brief.md"),
+    }
+}
+
+fn spawn(e: &Env, f: &Fake, name: &str, max: u32) -> anyhow::Result<overseer::store::Task> {
+    spawn_task(
+        &Client::new(&f.sock),
+        &e.db,
+        &e.repo,
+        "w1",
+        &req(e, name),
+        max,
+    )
+}
+
+#[test]
+fn spawn_creates_tab_worktree_brief() {
+    let e = env("first");
+    let f = Fake::start(&e.dir, false, &[]);
+    let t = spawn(&e, &f, "alpha", 4).unwrap();
+    assert_eq!(
+        (t.id, t.status.as_str(), t.pane_id.as_deref()),
+        (1, "working", Some("w1:p2"))
+    );
+    let create = &f.calls("tab.create")[0];
+    assert_eq!(create["env"]["OVERSEER_TASK"], "t_1");
+    assert_eq!(create["env"]["OVERSEER_STATE"], e.db.to_str().unwrap());
+    assert_eq!(create["cwd"], t.worktree.as_str());
+    for m in ["agent.start", "agent.get", "agent.prompt"] {
+        assert_eq!(f.calls(m).len(), 1, "{m}");
+    }
+    assert!(Path::new(&t.worktree).is_dir());
+    assert_eq!(t.branch, "ov/alpha");
+    let brief = std::fs::read_to_string(t.brief_path.unwrap()).unwrap();
+    assert!(brief.contains("task t_1, shape ship"), "{brief}");
+    let exclude = std::fs::read_to_string(e.repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == "/.overseer/"));
+}
+
+#[test]
+fn second_spawn_splits_agents_tab() {
+    let e = env("split");
+    let f = Fake::start(&e.dir, true, &[]);
+    spawn(&e, &f, "alpha", 4).unwrap();
+    assert!(f.calls("tab.create").is_empty());
+    let split = &f.calls("pane.split")[0];
+    assert_eq!(split["target_pane_id"], "w1:p3");
+}
+
+#[test]
+fn brief_missing_delivery_refused() {
+    let e = env("brief");
+    std::fs::write(e.dir.join("brief.md"), "# Task\n# Done-when\n").unwrap();
+    let f = Fake::start(&e.dir, false, &[]);
+    let err = spawn(&e, &f, "alpha", 4).unwrap_err().to_string();
+    assert!(err.contains("delivery"), "{err}");
+    assert!(!e.repo.join(".overseer/worktrees/alpha").exists());
+    assert!(Store::open(&e.db).unwrap().tasks().unwrap().is_empty());
+}
+
+#[test]
+fn max_workers_refused() {
+    let e = env("max");
+    let f = Fake::start(&e.dir, false, &[]);
+    spawn(&e, &f, "alpha", 1).unwrap();
+    let err = spawn(&e, &f, "beta", 1).unwrap_err().to_string();
+    assert!(err.contains("max_workers"), "{err}");
+    assert!(!e.repo.join(".overseer/worktrees/beta").exists());
+}
+
+#[test]
+fn report_survives_restart() {
+    let e = env("restart");
+    let f = Fake::start(&e.dir, false, &[]);
+    spawn(&e, &f, "alpha", 4).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_overseer"))
+        .args(["ctl", "report", "done", "ok"])
+        .env("OVERSEER_STATE", &e.db)
+        .env("OVERSEER_TASK", "t_1")
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let s = Store::open(&e.db).unwrap();
+    assert_eq!(s.tasks().unwrap()[0].status, "done");
+    let reports = s.reports(1).unwrap();
+    assert_eq!(
+        reports.last().unwrap(),
+        &("done".to_string(), "ok".to_string())
+    );
+    let gone = Fake::start(&e.dir, false, &[]);
+    let v = list_json(&Client::new(&gone.sock), &e.db).unwrap();
+    assert_eq!(v[0]["herdr"], "gone");
+    let f2 = Fake::start(&e.dir, false, &["w1:p2"]);
+    let v = list_json(&Client::new(&f2.sock), &e.db).unwrap();
+    assert_eq!(v[0]["herdr"], "idle");
+}
+
+#[test]
+fn bad_verb_fails() {
+    let out = Command::new(env!("CARGO_BIN_EXE_overseer"))
+        .args(["ctl", "report", "bogus", "x"])
+        .env("OVERSEER_STATE", "/nonexistent/x.db")
+        .env("OVERSEER_TASK", "t_1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}

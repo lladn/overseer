@@ -3,5 +3,7 @@
 pub mod config;
 pub mod ctl;
 pub mod dispatch;
+pub mod git;
 pub mod harness;
 pub mod herdr;
+pub mod store;
