@@ -13,8 +13,11 @@ fn cfg(d: &Path, close_done_panes: bool) -> TickCfg {
     TickCfg {
         exe: "ov".into(),
         repo: d.to_path_buf(),
+        db: d.join("s.db"),
         stale_after_s: FRESH,
         close_done_panes,
+        validator_kind: "claude".into(),
+        validator_args: vec!["--model".into(), "m".into()],
     }
 }
 
@@ -36,6 +39,7 @@ fn store(d: &Path) -> Store {
             profile_json: "{}",
             branch: "ov/a",
             worktree: "/x",
+            validation: None,
         })
         .unwrap();
     s.set_pane(id, "w1", "w1:p5").unwrap();
@@ -155,5 +159,49 @@ fn done_task_without_agent_just_clears_pane() {
     assert_eq!(s.wakes(true).unwrap().len(), 1);
     tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
     assert_eq!(s.tasks().unwrap()[0].pane_id, None);
+    assert_eq!(s.wakes(true).unwrap().len(), 1);
+}
+
+#[test]
+fn done_task_with_validation_starts_validator() {
+    let d = dir("validate");
+    std::fs::create_dir_all(d.join("briefs")).unwrap();
+    let f = Fake::start(&d, true, &["w1:p5"]);
+    let c = Client::new(&f.sock);
+    let mut s = done_store(&d);
+    s.set_validation(1, "pending").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(f.calls("pane.close").len(), 1);
+    let t = &s.tasks().unwrap()[0];
+    assert_eq!(
+        (t.status.as_str(), t.validation.as_deref()),
+        ("validating", Some("started"))
+    );
+    // the validator starts on a thread
+    for _ in 0..100 {
+        if !f.calls("agent.prompt").is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(f.calls("agent.start")[0]["name"], "a-validate");
+    assert_eq!(f.calls("pane.split")[0]["cwd"], "/x");
+    assert_eq!(f.calls("agent.prompt").len(), 1);
+    assert!(d.join("briefs/t_1.validate.md").exists());
+    // a second tick does not start another
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(f.calls("agent.start").len(), 1);
+}
+
+#[test]
+fn shipped_task_without_agent_is_not_gone() {
+    let d = dir("shipped");
+    let f = Fake::start(&d, true, &[]);
+    let c = Client::new(&f.sock);
+    let mut s = store(&d);
+    s.report(1, "shipped", "pr").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    let t = &s.tasks().unwrap()[0];
+    assert_eq!((t.status.as_str(), t.pane_id.as_deref()), ("shipped", None));
     assert_eq!(s.wakes(true).unwrap().len(), 1);
 }

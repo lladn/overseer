@@ -38,6 +38,9 @@ enum Ctl {
         name: String,
         #[arg(long)]
         brief: PathBuf,
+        /// Skip the validator even if the repo is set up for no-mistakes
+        #[arg(long)]
+        no_validate: bool,
     },
     /// Worker status report (task and state come from env)
     Report { verb: String, msg: String },
@@ -74,11 +77,13 @@ fn main() {
                 shape,
                 name,
                 brief,
+                no_validate,
             } => overseer::ctl::spawn(overseer::ctl::SpawnArgs {
                 rule,
                 shape,
                 name,
                 brief,
+                no_validate,
             }),
             Ctl::Report { verb, msg } => overseer::ctl::report(&verb, &msg),
             Ctl::List => overseer::ctl::list(),

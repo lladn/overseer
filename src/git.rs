@@ -10,6 +10,7 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .context("running git")?;
     if !out.status.success() {
@@ -65,4 +66,39 @@ pub fn worktree_remove(root: &Path, path: &str, branch: &str) -> Result<()> {
     git(root, &["worktree", "remove", "--force", path])?;
     git(root, &["branch", "-D", branch])?;
     Ok(())
+}
+
+/// True if remote `name` exists (no-mistakes adds a `no-mistakes` remote on init).
+pub fn has_remote(root: &Path, name: &str) -> bool {
+    git(root, &["remote", "get-url", name]).is_ok()
+}
+
+/// Update remote-tracking refs from origin, dropping deleted branches.
+pub fn fetch_prune(root: &Path) -> Result<()> {
+    git(root, &["fetch", "--prune", "origin"]).map(drop)
+}
+
+/// Origin's default branch, from `ref: refs/heads/<x>\tHEAD`.
+pub fn origin_default(root: &Path) -> Result<String> {
+    let out = git(root, &["ls-remote", "--symref", "origin", "HEAD"])?;
+    (out.lines())
+        .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
+        .map(String::from)
+        .context("origin has no default branch")
+}
+
+/// True if `branch` is gone from origin or contained in origin's `default` (call after a fetch).
+pub fn merged(root: &Path, branch: &str, default: &str) -> bool {
+    let remote = format!("origin/{branch}");
+    let gone = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/remotes/{remote}"),
+        ],
+    );
+    let into = format!("origin/{default}");
+    gone.is_err() || git(root, &["merge-base", "--is-ancestor", &remote, &into]).is_ok()
 }

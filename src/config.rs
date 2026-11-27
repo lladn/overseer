@@ -1,6 +1,6 @@
 //! `~/.config/overseer/config.toml`. Missing file means defaults.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -13,6 +13,7 @@ pub struct Config {
     pub limits: Limits,
     pub ui: Ui,
     pub cleanup: Cleanup,
+    pub validation: Validation,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,12 +84,30 @@ impl Default for Ui {
 #[serde(default, deny_unknown_fields)]
 pub struct Cleanup {
     pub close_done_panes: bool,
+    /// Seconds between merge checks of shipped tasks.
+    pub merge_poll_s: u64,
 }
 
 impl Default for Cleanup {
     fn default() -> Self {
         Self {
             close_done_panes: true,
+            merge_poll_s: 300,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Validation {
+    /// "no-mistakes" or "none"
+    pub tool: String,
+}
+
+impl Default for Validation {
+    fn default() -> Self {
+        Self {
+            tool: "no-mistakes".into(),
         }
     }
 }
@@ -102,5 +121,13 @@ pub fn load() -> Result<Config> {
         return Ok(Config::default());
     };
     let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))
+    let cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+    if !matches!(cfg.validation.tool.as_str(), "no-mistakes" | "none") {
+        bail!(
+            "{}: validation.tool {:?}: use \"no-mistakes\" or \"none\"",
+            p.display(),
+            cfg.validation.tool
+        );
+    }
+    Ok(cfg)
 }

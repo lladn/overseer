@@ -11,6 +11,6 @@ Report status with `{overseer} ctl report <verb> "<one line>"`. The task and sta
 - failed
 - done: your last action, after delivery
 
-Ship shape: commit your changes on this branch, then do what the brief's Delivery section says.
+Ship shape: {ship_delivery}
 
 Scout shape: do not modify the repo. Write findings to {report_path} and summarize them in the done message.

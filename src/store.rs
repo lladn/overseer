@@ -16,6 +16,7 @@ pub struct NewTask<'a> {
     pub profile_json: &'a str,
     pub branch: &'a str,
     pub worktree: &'a str,
+    pub validation: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +46,8 @@ pub struct Task {
     pub brief_path: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// NULL = off, `pending` or `started`.
+    pub validation: Option<String>,
 }
 
 const SCHEMA: &str = "
@@ -52,7 +55,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, shape TEXT NOT NULL,
   rule TEXT NOT NULL, profile_json TEXT NOT NULL, status TEXT NOT NULL, workspace_id TEXT,
   pane_id TEXT, branch TEXT NOT NULL, worktree TEXT NOT NULL, brief_path TEXT,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, validation TEXT);
 CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id),
   verb TEXT NOT NULL, msg TEXT NOT NULL, at INTEGER NOT NULL);
@@ -63,7 +66,14 @@ CREATE TABLE IF NOT EXISTS wakes (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
 /// Report verbs that wake the manager. `gone` is only set by the watcher.
-const WAKE_VERBS: &[&str] = &["done", "blocked", "needs-decision", "failed", "gone"];
+const WAKE_VERBS: &[&str] = &[
+    "done",
+    "shipped",
+    "blocked",
+    "needs-decision",
+    "failed",
+    "gone",
+];
 
 const NOW: &str = "CAST(strftime('%s','now') AS INTEGER)";
 
@@ -76,16 +86,21 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        // existing DBs predate the column; only "duplicate column" is expected
+        match db.execute("ALTER TABLE tasks ADD COLUMN validation TEXT", []) {
+            Err(e) if !e.to_string().contains("duplicate column") => return Err(e.into()),
+            _ => {}
+        }
         Ok(Self { db })
     }
 
     pub fn insert_task(&self, t: &NewTask) -> Result<i64> {
         self.db.execute(
             &format!(
-                "INSERT INTO tasks (name, shape, rule, profile_json, status, branch, worktree, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 'starting', ?5, ?6, {NOW}, {NOW})"
+                "INSERT INTO tasks (name, shape, rule, profile_json, status, branch, worktree, created_at, updated_at, validation)
+                 VALUES (?1, ?2, ?3, ?4, 'starting', ?5, ?6, {NOW}, {NOW}, ?7)"
             ),
-            params![t.name, t.shape, t.rule, t.profile_json, t.branch, t.worktree],
+            params![t.name, t.shape, t.rule, t.profile_json, t.branch, t.worktree, t.validation],
         )?;
         Ok(self.db.last_insert_rowid())
     }
@@ -94,6 +109,14 @@ impl Store {
         self.db.execute(
             "UPDATE tasks SET workspace_id = ?2, pane_id = ?3 WHERE id = ?1",
             params![id, workspace_id, pane_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_validation(&self, id: i64, v: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE tasks SET validation = ?2 WHERE id = ?1",
+            params![id, v],
         )?;
         Ok(())
     }
@@ -154,7 +177,7 @@ impl Store {
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut st = self.db.prepare(
             "SELECT id, name, shape, rule, profile_json, status, workspace_id, pane_id, branch,
-                    worktree, brief_path, created_at, updated_at FROM tasks ORDER BY id",
+                    worktree, brief_path, created_at, updated_at, validation FROM tasks ORDER BY id",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Task {
@@ -171,15 +194,16 @@ impl Store {
                 brief_path: r.get(10)?,
                 created_at: r.get(11)?,
                 updated_at: r.get(12)?,
+                validation: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Tasks not yet done, failed or gone.
+    /// Tasks not yet done, failed, gone, shipped or merged.
     pub fn active_count(&self) -> Result<u32> {
         Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'gone')",
+            "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'gone', 'shipped', 'merged')",
             [],
             |r| r.get(0),
         )?)
@@ -321,6 +345,7 @@ mod tests {
                 profile_json: "{}",
                 branch: "ov/a",
                 worktree: "/x",
+                validation: None,
             })
             .unwrap();
         (s, id)

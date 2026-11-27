@@ -18,6 +18,7 @@ const VERBS: &[&str] = &[
     "blocked",
     "needs-decision",
     "failed",
+    "shipped",
 ];
 
 pub struct SpawnReq {
@@ -29,6 +30,8 @@ pub struct SpawnReq {
     pub kind: String,
     pub args: Vec<String>,
     pub brief: PathBuf,
+    /// Validate ship work (if the repo is initialized for it).
+    pub validate: bool,
 }
 
 pub struct SpawnArgs {
@@ -36,6 +39,7 @@ pub struct SpawnArgs {
     pub shape: String,
     pub name: String,
     pub brief: PathBuf,
+    pub no_validate: bool,
 }
 
 /// Run inside herdr: spawn a worker for the current repo and print its JSON.
@@ -72,6 +76,7 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
         kind: r.launch.kind.to_string(),
         args: r.launch.args,
         brief: a.brief,
+        validate: cfg.validation.tool == "no-mistakes" && !a.no_validate,
     };
     let db = db_path()?;
     let max = cfg.limits.max_workers;
@@ -81,6 +86,7 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
         json!({
             "task": format!("t_{}", t.id), "name": t.name, "profile": profile,
             "branch": t.branch, "worktree": t.worktree, "pane": t.pane_id,
+            "validation": t.validation,
         })
     );
     Ok(())
@@ -134,6 +140,16 @@ pub fn spawn_task(
     if store.active_count()? >= max_workers {
         bail!("at max_workers ({max_workers}); queueing lands in a later phase");
     }
+    let mut validation = None;
+    if req.shape == "ship" && req.validate {
+        if git::has_remote(repo, "no-mistakes") {
+            validation = Some("pending");
+        } else {
+            eprintln!(
+                "warn: no-mistakes is not initialized in this repo; the worker delivers per its brief. Run `no-mistakes init` to enable validation."
+            );
+        }
+    }
     let (worktree, branch) = git::worktree_add(repo, &req.name)?;
     let wt = worktree.to_string_lossy();
     let id = store.insert_task(&NewTask {
@@ -143,13 +159,20 @@ pub fn spawn_task(
         profile_json: &req.profile_json,
         branch: &branch,
         worktree: &wt,
+        validation,
     })?;
     let task = format!("t_{id}");
     let state = db.parent().context("db has no parent dir")?;
     let reports = state.join("reports");
     std::fs::create_dir_all(&reports)?;
     std::fs::create_dir_all(state.join("briefs"))?;
+    let delivery = if validation.is_some() {
+        "commit your changes on this branch. Do not push or open a PR: a validator does that after you report done."
+    } else {
+        "commit your changes on this branch, then do what the brief's Delivery section says."
+    };
     let footer = FOOTER
+        .replace("{ship_delivery}", delivery)
         .replace("{overseer}", &std::env::current_exe()?.to_string_lossy())
         .replace("{task}", &task)
         .replace("{shape}", &req.shape)
@@ -159,14 +182,51 @@ pub fn spawn_task(
         );
     let brief_path = state.join("briefs").join(format!("{task}.md"));
     std::fs::write(&brief_path, format!("{brief}\n\n{footer}"))?;
+    std::fs::write(
+        state.join("briefs").join(format!("{task}.intent.md")),
+        &brief,
+    )?;
     store.set_brief(id, &brief_path)?;
 
-    let env = json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task});
-    let pane = open_pane(c, workspace, &wt, &env)?;
-    store.set_pane(id, workspace, &pane)?;
+    let text = format!(
+        "Your overseer brief is at {}. Read it fully and follow it.",
+        brief_path.display()
+    );
+    let start = Start {
+        workspace,
+        cwd: &wt,
+        env: &json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task}),
+        name: &req.name,
+        kind: &req.kind,
+        args: &req.args,
+        text: &text,
+    };
+    start_agent(c, &mut store, id, &start)?;
+    store.report(id, "working", "spawned")?;
+    (store.tasks()?.into_iter())
+        .find(|t| t.id == id)
+        .context("task vanished")
+}
+
+/// An agent to start in a fresh pane of the `agents` tab, then prompt.
+pub struct Start<'a> {
+    pub workspace: &'a str,
+    pub cwd: &'a str,
+    pub env: &'a Value,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub args: &'a [String],
+    pub text: &'a str,
+}
+
+/// Open the pane, record it on the task, start the agent, wait until ready, prompt it.
+/// A harness that never gets ready marks the task blocked and keeps its pane.
+pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<()> {
+    let pane = open_pane(c, s.workspace, s.cwd, s.env)?;
+    store.set_pane(id, s.workspace, &pane)?;
     c.call(
         "agent.start",
-        json!({"pane_id": pane, "name": req.name, "kind": req.kind, "args": req.args}),
+        json!({"pane_id": pane, "name": s.name, "kind": s.kind, "args": s.args}),
     )?;
     let start = Instant::now();
     loop {
@@ -184,15 +244,8 @@ pub fn spawn_task(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let text = format!(
-        "Your overseer brief is at {}. Read it fully and follow it.",
-        brief_path.display()
-    );
-    c.call("agent.prompt", json!({"target": pane, "text": text}))?;
-    store.report(id, "working", "spawned")?;
-    (store.tasks()?.into_iter())
-        .find(|t| t.id == id)
-        .context("task vanished")
+    c.call("agent.prompt", json!({"target": pane, "text": s.text}))?;
+    Ok(())
 }
 
 /// Pane for a new worker: a new `agents` tab, or a split of its last pane.

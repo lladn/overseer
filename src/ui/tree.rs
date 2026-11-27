@@ -48,9 +48,9 @@ impl Row {
 
 fn icon(status: &str, frame: usize) -> &'static str {
     match status {
-        "working" | "starting" => SPINNER[frame % SPINNER.len()],
+        "working" | "starting" | "validating" => SPINNER[frame % SPINNER.len()],
         "blocked" | "needs-decision" => "!",
-        "done" => "✓",
+        "done" | "shipped" | "merged" => "✓",
         "failed" => "x",
         "paused" => "-",
         _ => "?",

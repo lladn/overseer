@@ -33,6 +33,7 @@ pub struct Event {
     pub data: Value,
 }
 
+#[derive(Clone)]
 pub struct Client {
     path: PathBuf,
 }

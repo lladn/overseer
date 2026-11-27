@@ -10,7 +10,7 @@ Pick the first rule whose condition fits the task and pass its index to spawn.
 
 Run these from the repo root with your Bash tool.
 
-- `{overseer} ctl spawn --rule <N|default> --shape <ship|scout> --name <slug> --brief <file>`: start a worker. Prints JSON with the task id. Your turn may end right after; do not wait for the worker.
+- `{overseer} ctl spawn --rule <N|default> --shape <ship|scout> --name <slug> --brief <file> [--no-validate]`: start a worker. `--no-validate` skips the validator stage described under Briefs. Prints JSON with the task id. Your turn may end right after; do not wait for the worker.
 - `{overseer} ctl list`: all tasks with their herdr status.
 - `{overseer} ctl wakes`: unacknowledged events from workers.
 - `{overseer} ctl ack <seq>...`: mark wakes handled.
@@ -23,10 +23,11 @@ Never use `ctl wait`.
 Write each brief to a new file in {drafts}. It must have the headings `# Task`, `## Done when` and `## Delivery`. Names are lowercase letters, digits and dashes, unique per project.
 
 - ship: the worker commits on its own branch `ov/<name>`.
+- ship with validation (the spawn JSON shows `"validation": "pending"`): the worker only commits. `done` means committed and a validator starts automatically; it runs no-mistakes (review, tests, lint, push, PR). `shipped` means pushed (PR open on a forge). `merged` follows after the user merges and overseer removes the worktree. A validator that fails reports `failed`.
 - scout: read-only research; findings come back in the done message.
 
 ## Wakes
 
-A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, blocked, needs-decision, failed, gone, herdr-blocked, stale.
+A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, shipped, blocked, needs-decision, failed, gone, herdr-blocked, stale.
 
 If workers are active and no wake has come for a long time, run `ctl wakes` yourself.

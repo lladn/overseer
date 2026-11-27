@@ -51,6 +51,7 @@ fn req(e: &Env, name: &str) -> SpawnReq {
         kind: "claude".into(),
         args: vec!["--model".into(), "m".into()],
         brief: e.dir.join("brief.md"),
+        validate: false,
     }
 }
 
@@ -87,6 +88,32 @@ fn spawn_creates_tab_worktree_brief() {
     assert!(brief.contains("task t_1, shape ship"), "{brief}");
     let exclude = std::fs::read_to_string(e.repo.join(".git/info/exclude")).unwrap();
     assert!(exclude.lines().any(|l| l == "/.overseer/"));
+}
+
+fn spawn_validated(e: &Env, f: &Fake, name: &str, validate: bool) -> overseer::store::Task {
+    let req = SpawnReq {
+        validate,
+        ..req(e, name)
+    };
+    spawn_task(&Client::new(&f.sock), &e.db, &e.repo, "w1", &req, 4).unwrap()
+}
+
+#[test]
+fn validation_needs_an_initialized_repo() {
+    let e = env("validation");
+    let f = Fake::start(&e.dir, false, &[]);
+    // no `no-mistakes` remote: off
+    let t = spawn_validated(&e, &f, "alpha", true);
+    assert_eq!(t.validation, None);
+    git(&e.repo, &["remote", "add", "no-mistakes", "/nowhere"]);
+    let t = spawn_validated(&e, &f, "beta", true);
+    assert_eq!(t.validation.as_deref(), Some("pending"));
+    let brief = std::fs::read_to_string(t.brief_path.unwrap()).unwrap();
+    assert!(brief.contains("Do not push"), "{brief}");
+    assert!(e.dir.join("state/briefs/t_2.intent.md").exists());
+    // --no-validate or tool "none"
+    let t = spawn_validated(&e, &f, "gamma", false);
+    assert_eq!(t.validation, None);
 }
 
 #[test]
