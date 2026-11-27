@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overseer / firstmate dispatch.json",
+  "type": "object",
+  "required": ["default"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "preferred_provider": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+    "shared_quota": { "type": "boolean" },
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+    "default": { "$ref": "#/$defs/use" },
+    "validator": { "$ref": "#/$defs/use" }
+  },
+  "$defs": {
+    "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"] },
+    "profile": {
+      "type": "object",
+      "required": ["harness"],
+      "properties": {
+        "harness": { "enum": ["claude", "codex", "pi", "grok"] },
+        "model": { "type": "string" },
+        "effort": { "$ref": "#/$defs/effort" },
+        "provider": { "type": "string" },
+        "quota_scope": { "type": "string" },
+        "floor": { "type": "object" }
+      }
+    },
+    "use": {
+      "oneOf": [
+        { "$ref": "#/$defs/profile" },
+        { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/profile" } }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "required": ["when", "use"],
+      "properties": {
+        "when": { "type": "string" },
+        "use": { "$ref": "#/$defs/use" },
+        "why": { "type": "string" },
+        "approval": { "type": "string" },
+        "min_confidence": { "type": "number" },
+        "floor": { "type": "object" }
+      }
+    }
+  }
+}

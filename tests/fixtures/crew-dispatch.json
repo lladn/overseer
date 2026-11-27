@@ -1,0 +1,21 @@
+{
+  "shared_quota": true,
+  "rules": [
+    {
+      "when": "Simple, clearly defined task: finding files or usages, reading and summarizing known code, rote rename, formatting sweep, typo fix, gathering file lists.",
+      "use": { "harness": "claude", "model": "claude-haiku-5-5", "effort": "medium" },
+      "why": "Cheapest fast profile when the task is narrow and the target is already clear."
+    },
+    {
+      "when": "Ambiguous or high-risk work: architecture or design decisions, big multi-file features, risky refactors, hard bug diagnosis, security-sensitive changes, or anything needing many moving parts held in mind.",
+      "use": { "harness": "claude", "model": "claude-sonnet-5-5", "effort": "high" },
+      "why": "Opus is the main firstmate session only; hard work goes to Sonnet at higher effort for token efficiency."
+    },
+    {
+      "when": "Well-understood implementation work: editing files, adding or fixing a feature with a clear spec, writing tests, updating pipeline YAML or docs, small-to-medium bug fixes.",
+      "use": { "harness": "claude", "model": "claude-sonnet-5-5", "effort": "medium" },
+      "why": "Balanced profile for the bulk of everyday coding."
+    }
+  ],
+  "default": { "harness": "claude", "model": "claude-sonnet-5-5", "effort": "medium" }
+}
