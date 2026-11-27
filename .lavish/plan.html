@@ -22,7 +22,8 @@
  { "id": "r3", "label": "Round 3", "timestamp": "2026-11-26T01:00:00Z", "summary": "Locked C1-C3, drafted live feed pane" },
  { "id": "r4", "label": "Round 4", "timestamp": "2026-11-26T02:00:00Z", "summary": "Locked gap decisions, added no-mistakes validation stage" },
  { "id": "r5", "label": "Round 5", "timestamp": "2026-11-27T00:00:00Z", "summary": "Layout v2: one AGENTS pane under the manager, workers in one agents tab, two-step purge" },
- { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" }]
+ { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" },
+ { "id": "r7", "label": "Round 7", "timestamp": "2026-11-27T21:40:00Z", "summary": "P1 merged: socket protocol facts from the live spike" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -56,6 +57,10 @@
         <li>Agent states: <code>idle, working, blocked, done, unknown</code>.</li>
         <li><code>agent start</code> needs an existing pane at a shell prompt, so spawn is two steps: create pane, then start agent.</li>
         <li>Supported kinds include <code>claude, codex, pi, grok</code>: all four in your dispatch.json.</li>
+        <li data-lavish-revision="r7">Socket is NDJSON, one request per connection. <code>ping</code> exists and returns version + protocol.</li>
+        <li data-lavish-revision="r7"><code>pane.agent_status_changed</code> subscription requires <code>pane_id</code>: subscribe once per agent pane.</li>
+        <li data-lavish-revision="r7"><code>tab close</code> emits only <code>tab_closed</code> (no <code>pane_closed</code> for its panes); <code>pane close</code> emits <code>pane_closed</code>. The watcher (P3/P4) must subscribe <code>tab.closed</code> and reconcile via <code>agent.list</code>.</li>
+        <li data-lavish-revision="r7">Event names arrive underscored (<code>pane_closed</code>); subscription types are dotted (<code>pane.closed</code>).</li>
       </ul>
     </div></div>
   </div>
