@@ -25,7 +25,8 @@
  { "id": "r6", "label": "Round 6", "timestamp": "2026-11-27T01:00:00Z", "summary": "Locked G1-G4, added build phases and file structure strategy" },
  { "id": "r7", "label": "Round 7", "timestamp": "2026-11-27T21:40:00Z", "summary": "P1 merged: socket protocol facts from the live spike" },
  { "id": "r8", "label": "Round 8", "timestamp": "2026-11-27T22:30:00Z", "summary": "Claude-only workers for now: codex skipped, P3 proves spawn with a claude worker" },
- { "id": "r9", "label": "Round 9", "timestamp": "2026-11-27T23:30:00Z", "summary": "P3 spawn facts from live probe: readiness, folder trust, worktree location, brief by file" }]
+ { "id": "r9", "label": "Round 9", "timestamp": "2026-11-27T23:30:00Z", "summary": "P3 spawn facts from live probe: readiness, folder trust, worktree location, brief by file" },
+ { "id": "r10", "label": "Round 10", "timestamp": "2026-11-28T00:30:00Z", "summary": "P4 manager loop facts from live probe and loop design" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -68,6 +69,11 @@
         <li data-lavish-revision="r9">Claude shows a folder-trust dialog (status <code>blocked</code>) in an untrusted dir such as <code>/tmp</code>. A subdir of a trusted repo inherits trust, so worktrees live at <code>&lt;repo&gt;/.overseer/worktrees/&lt;name&gt;</code>, hidden via <code>.git/info/exclude</code>.</li>
         <li data-lavish-revision="r9">Workers start in the user's default Claude permission mode (auto mode here), which covers G2 without a bypass flag.</li>
         <li data-lavish-revision="r9">The brief is sent as a file: ctl writes brief + footer to the state dir and prompts one line, "read your brief at PATH", so no multi-line paste.</li>
+        <li data-lavish-revision="r10"><code>pane.split</code> directions are only <code>right</code> and <code>down</code>; <code>ratio: 0.7</code> gives the first (top) pane 70%. <code>pane.swap {source_pane_id, target_pane_id}</code> swaps two panes. Entry A: the <code>overseer</code> pane splits down, swaps, then starts the manager in the top pane, so the manager sits above and overseer below with no move of the running process.</li>
+        <li data-lavish-revision="r10">Claude returns to <code>idle</code> (not <code>done</code>) when a turn ends: working then idle in about 4s for a short reply. "Manager idle" means <code>agent.get</code> status <code>idle</code>.</li>
+        <li data-lavish-revision="r10"><code>agent.start</code> passes <code>--append-system-prompt &lt;text&gt;</code> through to claude in <code>argv</code>. <code>pane.send_text</code> with a trailing newline runs a command in a pane shell; <code>HERDR_PANE_ID</code> is set in every pane.</li>
+        <li data-lavish-revision="r10">P4 loop design: <code>ctl report</code> writes the wake row in the same transaction for <code>done</code>, <code>blocked</code>, <code>needs-decision</code>, <code>failed</code>. The watcher adds herdr-side wakes (blocked without report, agent gone, stale) at most once per task and reason since the task last changed, and pushes one prompt per batch only while the manager is idle. Unacked wakes are pushed again when the watcher starts.</li>
+        <li data-lavish-revision="r10">P4 watcher polls every 2s (one <code>agent.list</code> + SQLite read) instead of subscribing per pane; event subscriptions arrive with the P5 AGENTS pane. One overseer per project via <code>File::try_lock</code> on <code>state/lock</code>.</li>
       </ul>
     </div></div>
   </div>
