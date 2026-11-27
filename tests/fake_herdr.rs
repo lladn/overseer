@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 pub struct Fake {
     pub sock: PathBuf,
     pub requests: Arc<Mutex<Vec<Value>>>,
+    /// agent_status that agent.get reports (default "idle").
+    pub status: Arc<Mutex<String>>,
 }
 
 impl Fake {
@@ -21,6 +23,8 @@ impl Fake {
         let listener = UnixListener::bind(&sock).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
+        let status = Arc::new(Mutex::new("idle".to_string()));
+        let st = status.clone();
         let agents: Vec<Value> = (agent_panes.iter())
             .map(|p| json!({"pane_id": p, "workspace_id": "w1", "tab_id": "w1:t2", "agent_status": "idle"}))
             .collect();
@@ -49,7 +53,8 @@ impl Fake {
                     "pane.split" => json!({"pane": {"pane_id": "w1:p9"}}),
                     "agent.start" | "agent.prompt" => json!({}),
                     "agent.get" => {
-                        json!({"agent": {"agent_status": "idle", "interactive_ready": true}})
+                        let s = st.lock().unwrap().clone();
+                        json!({"agent": {"agent_status": s, "interactive_ready": true}})
                     }
                     "agent.list" => json!({"agents": agents}),
                     m => {
@@ -63,7 +68,11 @@ impl Fake {
                 writeln!(s, "{}", json!({"id": "1", "result": result})).unwrap();
             }
         });
-        Self { sock, requests }
+        Self {
+            sock,
+            requests,
+            status,
+        }
     }
 
     /// Recorded requests for one method.

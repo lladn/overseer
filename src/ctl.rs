@@ -73,7 +73,7 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
         args: r.launch.args,
         brief: a.brief,
     };
-    let db = store::state_dir(&repo)?.join("state.db");
+    let db = db_path()?;
     let max = cfg.limits.max_workers;
     let t = spawn_task(&Client::from_env()?, &db, &repo, &workspace, &req, max)?;
     println!(
@@ -233,12 +233,54 @@ pub fn report(verb: &str, msg: &str) -> Result<()> {
 }
 
 pub fn list() -> Result<()> {
-    let db = match std::env::var_os("OVERSEER_STATE") {
-        Some(p) => PathBuf::from(p),
-        None => store::state_dir(&git::root(&std::env::current_dir()?)?)?.join("state.db"),
-    };
     let c = Client::from_env()?;
-    println!("{}", serde_json::to_string_pretty(&list_json(&c, &db)?)?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&list_json(&c, &db_path()?)?)?
+    );
+    Ok(())
+}
+
+/// `OVERSEER_STATE`, else the db of the repo in the current directory.
+fn db_path() -> Result<PathBuf> {
+    match std::env::var_os("OVERSEER_STATE") {
+        Some(p) => Ok(PathBuf::from(p)),
+        None => Ok(store::state_dir(&git::root(&std::env::current_dir()?)?)?.join("state.db")),
+    }
+}
+
+/// Wakes not yet acked (all with `all`), as JSON.
+pub fn wakes(all: bool) -> Result<()> {
+    let w = Store::open(&db_path()?)?.wakes(all)?;
+    println!("{}", serde_json::to_string_pretty(&w)?);
+    Ok(())
+}
+
+/// Ack wakes by seq: `7` or `#7`.
+pub fn ack(seqs: &[String]) -> Result<()> {
+    let seqs = (seqs.iter())
+        .map(|s| {
+            let n = s.strip_prefix('#').unwrap_or(s);
+            n.parse().with_context(|| format!("bad seq {s:?}"))
+        })
+        .collect::<Result<Vec<i64>>>()?;
+    let n = Store::open(&db_path()?)?.ack(&seqs)?;
+    println!("{}", json!({"acked": n}));
+    Ok(())
+}
+
+/// Print the tail of a worker's pane.
+pub fn read(task: &str, lines: u32) -> Result<()> {
+    let id = store::parse_task_id(task)?;
+    let t = (Store::open(&db_path()?)?.tasks()?.into_iter())
+        .find(|t| t.id == id)
+        .with_context(|| format!("no such task {task}"))?;
+    let pane = t.pane_id.with_context(|| format!("{task} has no pane"))?;
+    let r = Client::from_env()?.call(
+        "agent.read",
+        json!({"target": pane, "source": "recent", "lines": lines}),
+    )?;
+    println!("{}", r["read"]["text"].as_str().unwrap_or_default());
     Ok(())
 }
 

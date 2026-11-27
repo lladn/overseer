@@ -19,6 +19,18 @@ pub struct NewTask<'a> {
 }
 
 #[derive(Debug, Serialize)]
+pub struct Wake {
+    pub seq: i64,
+    pub task_id: i64,
+    pub task: String,
+    pub reason: String,
+    pub msg: String,
+    pub created_at: i64,
+    pub pushed_at: Option<i64>,
+    pub acked_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Task {
     pub id: i64,
     pub name: String,
@@ -43,7 +55,15 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id),
-  verb TEXT NOT NULL, msg TEXT NOT NULL, at INTEGER NOT NULL);";
+  verb TEXT NOT NULL, msg TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wakes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id),
+  reason TEXT NOT NULL, msg TEXT NOT NULL, created_at INTEGER NOT NULL, pushed_at INTEGER,
+  acked_at INTEGER);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
+
+/// Report verbs that wake the manager. `gone` is only set by the watcher.
+const WAKE_VERBS: &[&str] = &["done", "blocked", "needs-decision", "failed", "gone"];
 
 const NOW: &str = "CAST(strftime('%s','now') AS INTEGER)";
 
@@ -100,6 +120,14 @@ impl Store {
             &format!("INSERT INTO reports (task_id, verb, msg, at) VALUES (?1, ?2, ?3, {NOW})"),
             params![id, verb, msg],
         )?;
+        if WAKE_VERBS.contains(&verb) {
+            tx.execute(
+                &format!(
+                    "INSERT INTO wakes (task_id, reason, msg, created_at) VALUES (?1, ?2, ?3, {NOW})"
+                ),
+                params![id, verb, msg],
+            )?;
+        }
         Ok(tx.commit()?)
     }
 
@@ -128,13 +156,99 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Tasks not yet done or failed.
+    /// Tasks not yet done, failed or gone.
     pub fn active_count(&self) -> Result<u32> {
         Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed')",
+            "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'gone')",
             [],
             |r| r.get(0),
         )?)
+    }
+
+    /// Insert a wake unless one with this reason already exists since the task's last update.
+    pub fn wake_once(&self, task_id: i64, reason: &str, msg: &str) -> Result<bool> {
+        let n = self.db.execute(
+            &format!(
+                "INSERT INTO wakes (task_id, reason, msg, created_at)
+                 SELECT ?1, ?2, ?3, {NOW} WHERE NOT EXISTS (
+                   SELECT 1 FROM wakes w JOIN tasks t ON t.id = w.task_id
+                   WHERE w.task_id = ?1 AND w.reason = ?2 AND w.created_at >= t.updated_at)"
+            ),
+            params![task_id, reason, msg],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn wakes(&self, include_acked: bool) -> Result<Vec<Wake>> {
+        let mut st = self.db.prepare(
+            "SELECT w.seq, w.task_id, t.name, w.reason, w.msg, w.created_at, w.pushed_at, w.acked_at
+             FROM wakes w JOIN tasks t ON t.id = w.task_id
+             WHERE ?1 OR w.acked_at IS NULL ORDER BY w.seq",
+        )?;
+        let rows = st.query_map([include_acked], |r| {
+            Ok(Wake {
+                seq: r.get(0)?,
+                task_id: r.get(1)?,
+                task: r.get(2)?,
+                reason: r.get(3)?,
+                msg: r.get(4)?,
+                created_at: r.get(5)?,
+                pushed_at: r.get(6)?,
+                acked_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Wakes neither pushed to the manager nor acked.
+    pub fn unpushed_count(&self) -> Result<u32> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) FROM wakes WHERE pushed_at IS NULL AND acked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn mark_pushed(&self) -> Result<usize> {
+        Ok(self.db.execute(
+            &format!(
+                "UPDATE wakes SET pushed_at = {NOW} WHERE pushed_at IS NULL AND acked_at IS NULL"
+            ),
+            [],
+        )?)
+    }
+
+    /// Make pushed but unacked wakes pushable again (watcher restart).
+    pub fn reset_unacked_pushes(&self) -> Result<usize> {
+        Ok(self.db.execute(
+            "UPDATE wakes SET pushed_at = NULL WHERE acked_at IS NULL",
+            [],
+        )?)
+    }
+
+    pub fn ack(&self, seqs: &[i64]) -> Result<usize> {
+        let mut n = 0;
+        for s in seqs {
+            n += self.db.execute(
+                &format!("UPDATE wakes SET acked_at = {NOW} WHERE seq = ?1 AND acked_at IS NULL"),
+                [s],
+            )?;
+        }
+        Ok(n)
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        let mut st = self.db.prepare("SELECT value FROM meta WHERE key = ?1")?;
+        Ok(st.query_map([key], |r| r.get(0))?.next().transpose()?)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     /// Reports for one task as (verb, msg), oldest first.
@@ -165,4 +279,74 @@ pub fn state_dir(repo_root: &Path) -> Result<PathBuf> {
     };
     let name = repo_root.file_name().context("repo root has no name")?;
     Ok(base.join("overseer").join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (Store, i64) {
+        let dir = std::env::temp_dir().join(format!(
+            "overseer-store-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Store::open(&dir.join("s.db")).unwrap();
+        let id = s
+            .insert_task(&NewTask {
+                name: "a",
+                shape: "ship",
+                rule: "default",
+                profile_json: "{}",
+                branch: "ov/a",
+                worktree: "/x",
+            })
+            .unwrap();
+        (s, id)
+    }
+
+    #[test]
+    fn wakes_lifecycle() {
+        let (mut s, id) = store();
+        s.report(id, "working", "go").unwrap();
+        assert!(s.wakes(true).unwrap().is_empty());
+        s.report(id, "done", "ok").unwrap();
+        let w = s.wakes(false).unwrap();
+        assert_eq!(
+            (w.len(), w[0].reason.as_str(), w[0].task.as_str()),
+            (1, "done", "a")
+        );
+
+        assert_eq!(s.unpushed_count().unwrap(), 1);
+        assert_eq!(s.mark_pushed().unwrap(), 1);
+        assert_eq!(s.unpushed_count().unwrap(), 0);
+        assert_eq!(s.reset_unacked_pushes().unwrap(), 1);
+        assert_eq!(s.unpushed_count().unwrap(), 1);
+        assert_eq!(s.ack(&[w[0].seq, 99]).unwrap(), 1);
+        assert_eq!(s.unpushed_count().unwrap(), 0);
+        assert!(s.wakes(false).unwrap().is_empty());
+        assert_eq!(s.wakes(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn wake_once_dedupes_until_task_moves() {
+        let (mut s, id) = store();
+        assert!(s.wake_once(id, "stale", "m").unwrap());
+        assert!(!s.wake_once(id, "stale", "m").unwrap());
+        // push updated_at past the wake
+        s.db.execute("UPDATE tasks SET updated_at = updated_at + 10", [])
+            .unwrap();
+        assert!(s.wake_once(id, "stale", "m").unwrap());
+        s.report(id, "working", "x").unwrap();
+    }
+
+    #[test]
+    fn meta_upserts() {
+        let (s, _) = store();
+        assert_eq!(s.meta("k").unwrap(), None);
+        s.set_meta("k", "1").unwrap();
+        s.set_meta("k", "2").unwrap();
+        assert_eq!(s.meta("k").unwrap().as_deref(), Some("2"));
+    }
 }

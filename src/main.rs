@@ -43,14 +43,30 @@ enum Ctl {
     Report { verb: String, msg: String },
     /// Show all tasks reconciled against herdr
     List,
+    /// Unacknowledged worker events
+    Wakes {
+        /// Include acknowledged ones
+        #[arg(long)]
+        all: bool,
+    },
+    /// Mark wakes handled
+    Ack {
+        #[arg(required = true)]
+        seqs: Vec<String>,
+    },
+    /// Tail of a worker's pane
+    Read {
+        task: String,
+        #[arg(long, default_value_t = 80)]
+        lines: u32,
+    },
+    /// Make the calling Claude session the manager (run inside herdr)
+    AttachManager,
 }
 
 fn main() {
     let r = match Cli::parse().cmd {
-        None => {
-            eprintln!("overseer: nothing to run yet (phase P0)");
-            Ok(())
-        }
+        None => overseer::start::start(),
         Some(Cmd::Ctl { cmd }) => match cmd {
             Ctl::Dispatch { path } => overseer::ctl::dispatch(path),
             Ctl::Spawn {
@@ -66,6 +82,10 @@ fn main() {
             }),
             Ctl::Report { verb, msg } => overseer::ctl::report(&verb, &msg),
             Ctl::List => overseer::ctl::list(),
+            Ctl::Wakes { all } => overseer::ctl::wakes(all),
+            Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
+            Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),
+            Ctl::AttachManager => overseer::start::attach_manager(),
         },
     };
     if let Err(e) = r {

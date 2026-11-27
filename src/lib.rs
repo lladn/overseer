@@ -6,4 +6,6 @@ pub mod dispatch;
 pub mod git;
 pub mod harness;
 pub mod herdr;
+pub mod start;
 pub mod store;
+pub mod watcher;
