@@ -725,6 +725,15 @@ herdr agent panel          &lt;- the live view of every agent</pre>
     <li><strong>B1: Stuck <code>starting</code>.</strong> <code>tick</code> skips <code>starting</code> forever. A crash during spawn leaves the task stuck. Fix: a <code>starting</code> task older than the ready timeout plus a grace period whose pane has no agent becomes <code>gone</code>, like the validator grace.</li>
     <li><strong>B2: The gone wake says what was kept.</strong> The message includes the worktree path and branch, so the new manager can act on it. R3 already keeps the worktree.</li>
     <li><strong>B3: Pane id reuse guard, only if B0 shows reuse.</strong> At watcher start, compare a herdr server identity, picked from the spike, against one stored in <code>meta</code>. On a mismatch, mark every live task <code>gone</code> and clear its pane before the first tick, and treat <code>manager_pane_id</code> as dead.</li>
+    <li><strong>P9 spike (herdr 0.9.5, isolated <code>--session p9spike</code>).</strong>
+      <ul class="list-disc pl-5">
+        <li>(1) Client closed: workspaces, panes and their processes survive; re-attach shows them.</li>
+        <li>(2) <code>server stop</code> and <code>kill -9</code> behave the same: every pane process dies, and on relaunch the workspace and pane layout is restored with the same pane ids, each pane a fresh shell with no agent.</li>
+        <li>(3) Pane ids ARE reused after a restart, but each restored pane gets a new <code>terminal_id</code>. <code>ping</code> carries no server identity.</li>
+        <li>(4) <code>update --handoff</code>: untested, user to run. It cannot be isolated from the default server.</li>
+        <li>Not tested: <code>[session] resume_agents_on_restore</code> (herdr may relaunch agents in restored panes).</li>
+        <li>B3 decision: not built. Every use of a stored pane id (manager push, task validation, <code>start</code>'s known manager) goes through <code>agent.get</code> or the agents list, so a restored shell with no agent already reads as dead. A collision needs an unrelated agent started at the same id before the first tick.</li>
+      </ul></li>
     <li><strong>B4: herdr unreachable is logged once</strong> until it comes back, then one "herdr back" line, instead of one line every 30s.</li>
     <li><strong>B5: Manager restart.</strong> One prompt line in <code>manager.md</code>: at start, run <code>ctl list</code> and <code>ctl wakes</code> before anything else. <code>reset_unacked_pushes</code> already re-pushes unacked wakes.</li>
     <li>Out of scope: resuming the old manager's claude session, and relaunching a gone worker in its old worktree. The manager decides what to do with gone tasks.</li>
