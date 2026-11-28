@@ -1,6 +1,6 @@
 //! Watcher: turns herdr state into wakes and pushes one prompt to an idle manager.
 
-use crate::ctl::{Start, start_agent};
+use crate::ctl::{Start, launch_task, start_agent};
 use crate::dispatch::{self, Profile, Target};
 use crate::herdr::{Client, Events};
 use crate::store::{Store, Task};
@@ -26,6 +26,7 @@ pub struct TickCfg {
     pub repo: PathBuf,
     pub db: PathBuf,
     pub stale_after_s: u64,
+    pub max_workers: u32,
     pub close_done_panes: bool,
     /// Launch (herdr kind and args) for the validator agent.
     pub validator_kind: String,
@@ -47,6 +48,7 @@ impl TickCfg {
             repo: repo.to_path_buf(),
             db: db.to_path_buf(),
             stale_after_s: cfg.limits.task_timeout_s,
+            max_workers: cfg.limits.max_workers,
             close_done_panes: cfg.cleanup.close_done_panes,
             validator_kind: validator.kind.into(),
             validator_args: validator.args,
@@ -123,6 +125,11 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
                     }
                 }
             }
+            // slots freed above count: launch the oldest queued tasks into them
+            for id in store.claim_queued(cfg.max_workers)? {
+                log.push(format!("t_{id}: leaving the queue"));
+                start_queued(c, cfg, id);
+            }
         }
     }
     // read every tick: attach-manager can change it
@@ -145,6 +152,15 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
         }
     }
     Ok(log)
+}
+
+/// Launch a claimed task on a thread: the readiness wait must not block the tick.
+/// `launch_task` reports `failed` itself, which wakes the manager.
+fn start_queued(c: &Client, cfg: &TickCfg, id: i64) {
+    let (c, db, repo) = (c.clone(), cfg.db.clone(), cfg.repo.clone());
+    std::thread::spawn(move || {
+        let _ = launch_task(&c, &db, &repo, id);
+    });
 }
 
 /// Start the validator on a thread: the readiness wait must not block the tick.

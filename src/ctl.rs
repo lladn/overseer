@@ -5,6 +5,7 @@ use crate::herdr::Client;
 use crate::store::{NewTask, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -84,7 +85,7 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
     println!(
         "{}",
         json!({
-            "task": format!("t_{}", t.id), "name": t.name, "profile": profile,
+            "task": format!("t_{}", t.id), "name": t.name, "status": t.status, "profile": profile,
             "branch": t.branch, "worktree": t.worktree, "pane": t.pane_id,
             "validation": t.validation,
         })
@@ -137,9 +138,6 @@ pub fn spawn_task(
         .with_context(|| format!("reading {}", req.brief.display()))?;
     check_brief(&brief)?;
     let mut store = Store::open(db)?;
-    if store.active_count()? >= max_workers {
-        bail!("at max_workers ({max_workers}); queueing lands in a later phase");
-    }
     let mut validation = None;
     if req.shape == "ship" && req.validate {
         if git::has_remote(repo, "no-mistakes") {
@@ -150,17 +148,26 @@ pub fn spawn_task(
             );
         }
     }
-    let (worktree, branch) = git::worktree_add(repo, &req.name)?;
+    let (worktree, branch) = git::worktree_path(repo, &req.name);
     let wt = worktree.to_string_lossy();
-    let id = store.insert_task(&NewTask {
-        name: &req.name,
-        shape: &req.shape,
-        rule: &req.rule,
-        profile_json: &req.profile_json,
-        branch: &branch,
-        worktree: &wt,
-        validation,
-    })?;
+    let launch = Launch {
+        kind: req.kind.clone(),
+        args: req.args.clone(),
+        workspace: workspace.into(),
+    };
+    let (id, queued) = store.admit(
+        &NewTask {
+            name: &req.name,
+            shape: &req.shape,
+            rule: &req.rule,
+            profile_json: &req.profile_json,
+            branch: &branch,
+            worktree: &wt,
+            validation,
+        },
+        &serde_json::to_string(&launch)?,
+        max_workers,
+    )?;
     let task = format!("t_{id}");
     let state = db.parent().context("db has no parent dir")?;
     let reports = state.join("reports");
@@ -187,25 +194,57 @@ pub fn spawn_task(
         &brief,
     )?;
     store.set_brief(id, &brief_path)?;
-
-    let text = format!(
-        "Your overseer brief is at {}. Read it fully and follow it.",
-        brief_path.display()
-    );
-    let start = Start {
-        workspace,
-        cwd: &wt,
-        env: &json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task}),
-        name: &req.name,
-        kind: &req.kind,
-        args: &req.args,
-        text: &text,
-    };
-    start_agent(c, &mut store, id, &start)?;
-    store.report(id, "working", "spawned")?;
+    if !queued {
+        launch_task(c, db, repo, id)?;
+    }
     (store.tasks()?.into_iter())
         .find(|t| t.id == id)
         .context("task vanished")
+}
+
+/// What `launch_task` needs beyond the task row.
+#[derive(Serialize, Deserialize)]
+struct Launch {
+    kind: String,
+    args: Vec<String>,
+    workspace: String,
+}
+
+/// Create the worktree, start the agent and report `working`. A `starting` task that fails
+/// is reported `failed`, which wakes the manager. Blocks up to `READY_TIMEOUT`.
+pub fn launch_task(c: &Client, db: &Path, repo: &Path, id: i64) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let r = launch(c, &mut store, db, repo, id);
+    if let Err(e) = &r
+        && (store.tasks()?.iter()).any(|t| t.id == id && t.status == "starting")
+    {
+        store.report(id, "failed", &format!("launch failed: {e:#}"))?;
+    }
+    r
+}
+
+fn launch(c: &Client, store: &mut Store, db: &Path, repo: &Path, id: i64) -> Result<()> {
+    let t = (store.tasks()?.into_iter())
+        .find(|t| t.id == id)
+        .context("task vanished")?;
+    let l: Launch = serde_json::from_str(t.launch_json.as_deref().context("no launch data")?)?;
+    git::worktree_add(repo, &t.name)?;
+    let task = format!("t_{id}");
+    let text = format!(
+        "Your overseer brief is at {}. Read it fully and follow it.",
+        t.brief_path.context("task has no brief")?
+    );
+    let start = Start {
+        workspace: &l.workspace,
+        cwd: &t.worktree,
+        env: &json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task}),
+        name: &t.name,
+        kind: &l.kind,
+        args: &l.args,
+        text: &text,
+    };
+    start_agent(c, store, id, &start)?;
+    store.report(id, "working", "spawned")
 }
 
 /// An agent to start in a fresh pane of the `agents` tab, then prompt.

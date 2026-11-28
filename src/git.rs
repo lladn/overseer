@@ -27,6 +27,14 @@ pub fn root(cwd: &Path) -> Result<PathBuf> {
     Ok(git(cwd, &["rev-parse", "--show-toplevel"])?.into())
 }
 
+/// Where `worktree_add` puts `<name>`: (path, branch).
+pub fn worktree_path(root: &Path, name: &str) -> (PathBuf, String) {
+    (
+        root.join(".overseer/worktrees").join(name),
+        format!("ov/{name}"),
+    )
+}
+
 /// Add `<root>/.overseer/worktrees/<name>` on new branch `ov/<name>`; returns (path, branch).
 pub fn worktree_add(root: &Path, name: &str) -> Result<(PathBuf, String)> {
     let common = root.join(git(root, &["rev-parse", "--git-common-dir"])?);
@@ -45,8 +53,7 @@ pub fn worktree_add(root: &Path, name: &str) -> Result<(PathBuf, String)> {
         };
         writeln!(f, "{nl}/.overseer/")?;
     }
-    let path = root.join(".overseer/worktrees").join(name);
-    let branch = format!("ov/{name}");
+    let (path, branch) = worktree_path(root, name);
     git(
         root,
         &[

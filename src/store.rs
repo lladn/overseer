@@ -1,7 +1,7 @@
 //! SQLite state: tasks and their reports. Timestamps are unix seconds.
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,9 @@ pub struct Task {
     pub updated_at: i64,
     /// NULL = off, `pending` or `started`.
     pub validation: Option<String>,
+    /// `{kind, args, workspace}` for starting the agent later; see `ctl::launch_task`.
+    #[serde(skip)]
+    pub launch_json: Option<String>,
 }
 
 const SCHEMA: &str = "
@@ -91,18 +94,62 @@ impl Store {
             Err(e) if !e.to_string().contains("duplicate column") => return Err(e.into()),
             _ => {}
         }
+        match db.execute("ALTER TABLE tasks ADD COLUMN launch_json TEXT", []) {
+            Err(e) if !e.to_string().contains("duplicate column") => return Err(e.into()),
+            _ => {}
+        }
         Ok(Self { db })
     }
 
     pub fn insert_task(&self, t: &NewTask) -> Result<i64> {
-        self.db.execute(
-            &format!(
-                "INSERT INTO tasks (name, shape, rule, profile_json, status, branch, worktree, created_at, updated_at, validation)
-                 VALUES (?1, ?2, ?3, ?4, 'starting', ?5, ?6, {NOW}, {NOW}, ?7)"
-            ),
-            params![t.name, t.shape, t.rule, t.profile_json, t.branch, t.worktree, t.validation],
-        )?;
-        Ok(self.db.last_insert_rowid())
+        insert(&self.db, t, "starting", None)
+    }
+
+    /// Insert as `queued` when at `max_workers` or behind a queued task (FIFO), else `starting`.
+    /// The count and the insert are one transaction, so two spawns cannot both pass the cap.
+    /// Returns the id and whether it was queued.
+    pub fn admit(
+        &mut self,
+        t: &NewTask,
+        launch_json: &str,
+        max_workers: u32,
+    ) -> Result<(i64, bool)> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let queued = active(&tx)? >= max_workers
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE status = 'queued')",
+                [],
+                |r| r.get(0),
+            )?;
+        let status = if queued { "queued" } else { "starting" };
+        let id = insert(&tx, t, status, Some(launch_json))?;
+        tx.commit()?;
+        Ok((id, queued))
+    }
+
+    /// Move the oldest queued tasks to `starting` while fewer than `max_workers` are active.
+    pub fn claim_queued(&mut self, max_workers: u32) -> Result<Vec<i64>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::new();
+        while active(&tx)? < max_workers {
+            let next = tx.query_row(
+                "SELECT id FROM tasks WHERE status = 'queued' ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            );
+            let Some(id) = next.optional()? else { break };
+            tx.execute(
+                &format!("UPDATE tasks SET status = 'starting', updated_at = {NOW} WHERE id = ?1"),
+                [id],
+            )?;
+            ids.push(id);
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     pub fn set_pane(&self, id: i64, workspace_id: &str, pane_id: &str) -> Result<()> {
@@ -177,7 +224,7 @@ impl Store {
     pub fn tasks(&self) -> Result<Vec<Task>> {
         let mut st = self.db.prepare(
             "SELECT id, name, shape, rule, profile_json, status, workspace_id, pane_id, branch,
-                    worktree, brief_path, created_at, updated_at, validation FROM tasks ORDER BY id",
+                    worktree, brief_path, created_at, updated_at, validation, launch_json FROM tasks ORDER BY id",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Task {
@@ -195,18 +242,15 @@ impl Store {
                 created_at: r.get(11)?,
                 updated_at: r.get(12)?,
                 validation: r.get(13)?,
+                launch_json: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Tasks not yet done, failed, gone, shipped or merged.
+    /// Tasks not yet done, failed, gone, shipped or merged, and not waiting in the queue.
     pub fn active_count(&self) -> Result<u32> {
-        Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('done', 'failed', 'gone', 'shipped', 'merged')",
-            [],
-            |r| r.get(0),
-        )?)
+        active(&self.db)
     }
 
     /// Insert a wake unless one with this reason already exists since the task's last update.
@@ -305,6 +349,25 @@ impl Store {
     }
 }
 
+fn active(db: &Connection) -> Result<u32> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM tasks WHERE status NOT IN ('queued', 'done', 'failed', 'gone', 'shipped', 'merged')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+fn insert(db: &Connection, t: &NewTask, status: &str, launch_json: Option<&str>) -> Result<i64> {
+    db.execute(
+        &format!(
+            "INSERT INTO tasks (name, shape, rule, profile_json, status, branch, worktree, created_at, updated_at, validation, launch_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}, {NOW}, ?8, ?9)"
+        ),
+        params![t.name, t.shape, t.rule, t.profile_json, status, t.branch, t.worktree, t.validation, launch_json],
+    )?;
+    Ok(db.last_insert_rowid())
+}
+
 /// `t_3` or `3`.
 pub fn parse_task_id(s: &str) -> Result<i64> {
     s.strip_prefix("t_")
@@ -384,6 +447,31 @@ mod tests {
             .unwrap();
         assert!(s.wake_once(id, "stale", "m").unwrap());
         s.report(id, "working", "x").unwrap();
+    }
+
+    #[test]
+    fn queue_admits_in_order_and_is_not_active() {
+        let (mut s, _) = store();
+        let new = |name| NewTask {
+            name,
+            shape: "ship",
+            rule: "default",
+            profile_json: "{}",
+            branch: "b",
+            worktree: "/x",
+            validation: None,
+        };
+        // task "a" from store() is active: cap 1 queues, and later spawns queue behind it
+        let (b, qb) = s.admit(&new("b"), "{}", 1).unwrap();
+        let (c, qc) = s.admit(&new("c"), "{}", 1).unwrap();
+        assert!(qb && qc);
+        assert_eq!(s.active_count().unwrap(), 1);
+        assert!(s.claim_queued(1).unwrap().is_empty());
+        s.report(1, "done", "ok").unwrap();
+        // a free slot claims only the oldest, even though c is also waiting
+        assert_eq!(s.claim_queued(1).unwrap(), [b]);
+        assert_eq!(s.claim_queued(2).unwrap(), [c]);
+        assert_eq!(s.active_count().unwrap(), 2);
     }
 
     #[test]

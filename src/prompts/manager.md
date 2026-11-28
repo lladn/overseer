@@ -12,7 +12,7 @@ This list is from when you started. Rules may change while you run: run `{overse
 
 Run these from the repo root with your Bash tool.
 
-- `{overseer} ctl spawn --rule <N|default> --shape <ship|scout> --name <slug> --brief <file> [--no-validate]`: start a worker. `--no-validate` skips the validator stage described under Briefs. Prints JSON with the task id. Your turn may end right after; do not wait for the worker.
+- `{overseer} ctl spawn --rule <N|default> --shape <ship|scout> --name <slug> --brief <file> [--no-validate]`: start a worker. `--no-validate` skips the validator stage described under Briefs. Prints JSON with the task id. Your turn may end right after; do not wait for the worker. When all slots are busy the JSON shows `"status": "queued"`: it starts by itself when a slot frees, never spawn it again.
 - `{overseer} ctl list [--json]`: all tasks as a table (name, status, rule, profile, validation, herdr status). Use the table to show the user; use `--json` when you need to parse it.
 - `{overseer} ctl wakes`: unacknowledged events from workers.
 - `{overseer} ctl ack <seq>...`: mark wakes handled.
