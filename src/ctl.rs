@@ -378,10 +378,13 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
         println!("warn: {w}");
     }
     let rows = (d.rules.iter().enumerate())
-        .map(|(i, r)| (format!("rule {i}"), Target::Rule(i), r.why.as_deref()))
-        .chain([("default".to_string(), Target::Default, None)]);
+        .map(|(i, r)| {
+            let when = Some(r.when.as_str());
+            (format!("rule {i}"), Target::Rule(i), r.why.as_deref(), when)
+        })
+        .chain([("default".to_string(), Target::Default, None, None)]);
     let mut failed = 0;
-    for (name, t, why) in rows {
+    for (name, t, why, when) in rows {
         let why = why.map(|w| format!("   ({w})")).unwrap_or_default();
         match d.resolve(t, harness::installed) {
             Ok(r) => {
@@ -394,6 +397,9 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
                 failed += 1;
                 println!("{name}  {e}{why}");
             }
+        }
+        if let Some(w) = when {
+            println!("  when: {w}");
         }
     }
     if failed > 0 {

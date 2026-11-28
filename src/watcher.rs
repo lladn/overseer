@@ -55,7 +55,12 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
                 {
                     c.call("pane.close", json!({"pane_id": pane}))?;
                     store.clear_pane(t.id)?;
-                    log.push(format!("{}: purged", t.name));
+                    let what = if t.validation.as_deref() == Some("started") {
+                        "validator purged"
+                    } else {
+                        "purged"
+                    };
+                    log.push(format!("{}: {what}", t.name));
                     if t.shape == "scout"
                         && let Err(e) = git::worktree_remove(&cfg.repo, &t.worktree, &t.branch)
                     {

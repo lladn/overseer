@@ -107,7 +107,10 @@ pub fn render(
     }
     lines.extend(ticker.iter().map(|t| Line::from(t.as_str())));
     f.render_widget(Paragraph::new(lines), body);
-    f.render_widget(Paragraph::new("j/k move  enter focus  q quit"), hint);
+    f.render_widget(
+        Paragraph::new("j/k move  enter focus  a blocked  s settings  d rules  q quit"),
+        hint,
+    );
 }
 
 #[cfg(test)]

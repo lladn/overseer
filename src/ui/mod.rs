@@ -1,8 +1,9 @@
 //! The AGENTS pane: a ratatui view over tasks and herdr, ticking the watcher on events.
 
+mod edit;
 mod tree;
 
-use crate::dispatch::Profile;
+use crate::dispatch::{self, Profile, Target};
 use crate::herdr::{Client, Events};
 use crate::store::Store;
 use crate::watcher::{self, TickCfg};
@@ -13,7 +14,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use serde_json::json;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +30,8 @@ enum Msg {
     StreamEnded(u64),
     /// Log lines from a finished merge poll.
     Merges(Vec<String>),
+    /// A ticker line from a background thread.
+    Say(String),
 }
 
 /// The live herdr subscription: the pane set it covers and a handle to shut it down.
@@ -57,9 +60,8 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
         validator_kind: validator.kind.into(),
         validator_args: validator.args,
     };
-    let poll = Duration::from_secs(cfg.cleanup.merge_poll_s);
     let mut term = ratatui::init();
-    let r = event_loop(&mut term, c, &mut store, &tc, poll);
+    let r = event_loop(&mut term, c, &mut store, tc, cfg, repo);
     ratatui::restore();
     r
 }
@@ -69,6 +71,35 @@ fn say(ticker: &mut Vec<String>, store: &Store, line: String) {
     if ticker.len() > TICKER_LINES {
         ticker.remove(0);
     }
+}
+
+/// Ticker lines for a dispatch.json (re)load.
+fn dispatch_report(path: &Path) -> Vec<String> {
+    let (d, warnings) = match dispatch::load(path) {
+        Ok(x) => x,
+        Err(e) => return vec![format!("dispatch error: {e:#}")],
+    };
+    let mut lines = vec![format!("dispatch reloaded: {} rules", d.rules.len())];
+    lines.extend(warnings.into_iter().map(|w| format!("warn: {w}")));
+    let targets = (0..d.rules.len())
+        .map(Target::Rule)
+        .chain([Target::Default]);
+    for t in targets {
+        if let Err(e) = d.resolve(t, harness::installed) {
+            lines.push(format!("{e:#}"));
+        }
+    }
+    lines
+}
+
+/// The dispatch file to watch and edit: the one `find` picks, else the global
+/// location so [d] can create it. Absolute, since the editor pane runs in the repo root.
+fn dispatch_path(cfg: &config::Config) -> PathBuf {
+    let p = dispatch::find(cfg)
+        .ok()
+        .or_else(|| Some(config::path()?.with_file_name("dispatch.json")))
+        .unwrap_or_else(|| "dispatch.json".into());
+    std::path::absolute(&p).unwrap_or(p)
 }
 
 fn watch(events: Events, id: u64, tx: Sender<Msg>) {
@@ -86,9 +117,15 @@ fn event_loop(
     term: &mut DefaultTerminal,
     c: &Client,
     store: &mut Store,
-    tc: &TickCfg,
-    merge_poll: Duration,
+    mut tc: TickCfg,
+    cfg: &config::Config,
+    repo: &Path,
 ) -> Result<()> {
+    let mut merge_poll = Duration::from_secs(cfg.cleanup.merge_poll_s);
+    let own_pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
+    let mut config_watch = edit::Watch::new(config::path().unwrap_or_default());
+    let mut dispatch_watch = edit::Watch::new(dispatch_path(cfg));
+    let mut live_cfg = None::<config::Config>;
     let (tx, rx) = mpsc::channel();
     let keys = tx.clone();
     std::thread::spawn(move || {
@@ -131,8 +168,38 @@ fn event_loop(
                         say(&mut ticker, store, format!("focus failed: {e:#}"));
                     }
                 }
+                KeyCode::Char('a') => {
+                    let blocked = rows.iter().enumerate().find_map(|(i, r)| {
+                        let p = r.pane.as_ref()?;
+                        matches!(r.status.as_str(), "blocked" | "needs-decision")
+                            .then_some((i, &r.name, p))
+                    });
+                    match blocked {
+                        None => say(&mut ticker, store, "no blocked worker".into()),
+                        Some((i, name, p)) => {
+                            sel = i + 1;
+                            if let Err(e) = c.call("agent.focus", json!({"target": p})) {
+                                say(&mut ticker, store, format!("{name}: focus failed: {e:#}"));
+                            }
+                        }
+                    }
+                }
+                KeyCode::Char(k @ ('s' | 'd')) => {
+                    let path = match k {
+                        's' => config_watch.path.clone(),
+                        _ => dispatch_watch.path.clone(),
+                    };
+                    let (c, tx, own, repo) =
+                        (c.clone(), tx.clone(), own_pane.clone(), repo.to_path_buf());
+                    std::thread::spawn(move || {
+                        if let Err(e) = edit::open(&c, &own, &repo, &path) {
+                            let _ = tx.send(Msg::Say(format!("editor failed: {e:#}")));
+                        }
+                    });
+                }
                 _ => {}
             },
+            Ok(Msg::Say(l)) => say(&mut ticker, store, l),
             Ok(Msg::Herdr) => dirty = true,
             Ok(Msg::Merges(lines)) => {
                 polling.store(false, Ordering::Relaxed);
@@ -145,6 +212,35 @@ fn event_loop(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
+        }
+        let mut reloaded = false;
+        if config_watch.changed() {
+            match config::load() {
+                Ok(new) => {
+                    tc.stale_after_s = new.limits.task_timeout_s;
+                    tc.close_done_panes = new.cleanup.close_done_panes;
+                    merge_poll = Duration::from_secs(new.cleanup.merge_poll_s);
+                    say(&mut ticker, store, "config reloaded".into());
+                    live_cfg = Some(new);
+                    reloaded = true;
+                }
+                Err(e) => say(&mut ticker, store, format!("config error: {e:#}")),
+            }
+        }
+        // dispatch.path may have moved, or a missing file may now exist elsewhere
+        if reloaded || !dispatch_watch.path.is_file() {
+            let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
+            if p != dispatch_watch.path {
+                dispatch_watch = edit::Watch::new(p);
+                dispatch_report(&dispatch_watch.path)
+                    .into_iter()
+                    .for_each(|l| say(&mut ticker, store, l));
+            }
+        }
+        if dispatch_watch.changed() {
+            dispatch_report(&dispatch_watch.path)
+                .into_iter()
+                .for_each(|l| say(&mut ticker, store, l));
         }
         if last_poll.is_none_or(|t| t.elapsed() >= merge_poll)
             && !polling.swap(true, Ordering::Relaxed)
@@ -166,7 +262,7 @@ fn event_loop(
             dirty = false;
             last_tick = Instant::now();
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-            match watcher::tick(c, store, tc, now) {
+            match watcher::tick(c, store, &tc, now) {
                 Ok(lines) => lines.into_iter().for_each(|l| say(&mut ticker, store, l)),
                 Err(e) => say(&mut ticker, store, format!("tick failed: {e:#}")),
             }
