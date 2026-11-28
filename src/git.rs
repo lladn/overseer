@@ -61,9 +61,30 @@ pub fn worktree_add(root: &Path, name: &str) -> Result<(PathBuf, String)> {
     Ok((path, branch))
 }
 
-/// Remove a worktree and its branch.
+/// Remove a worktree and its branch. Refuses when that would lose work (R3): uncommitted
+/// changes, or commits that no remote-tracking ref and no other local branch contains.
+/// Call after a fetch so remote refs are current.
 pub fn worktree_remove(root: &Path, path: &str, branch: &str) -> Result<()> {
-    git(root, &["worktree", "remove", "--force", path])?;
+    let wt = Path::new(path);
+    if wt.exists() && !git(wt, &["status", "--porcelain"])?.is_empty() {
+        bail!("unlanded work: uncommitted changes in {path}");
+    }
+    let only_here = git(
+        root,
+        &[
+            "rev-list",
+            "--count",
+            branch,
+            "--not",
+            "--remotes",
+            &format!("--exclude={branch}"),
+            "--branches",
+        ],
+    )?;
+    if only_here != "0" {
+        bail!("unlanded work: {only_here} commit(s) on {branch} exist nowhere else");
+    }
+    git(root, &["worktree", "remove", path])?;
     git(root, &["branch", "-D", branch])?;
     Ok(())
 }

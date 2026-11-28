@@ -627,56 +627,68 @@ meta    (key, value)                               -- manager_pane_id, schema_ve
       <tr><td>P5 AGENTS pane</td><td>M4 + M4b</td><td><code>ui/mod.rs, ui/tree.rs</code></td><td>Tree updates live; finished worker leaves the agents tab (L4 step 1)</td><td>1.5 to 2 days</td></tr>
       <tr><td>P6 Validation</td><td>M3b</td><td><code>prompts/validator.md</code>, grows <code>watcher.rs, git.rs</code></td><td>Worker commits, validator runs no-mistakes, PR + CI green, task <code>shipped</code>; merge detected git-only (G1), worktree removed</td><td>1 day</td></tr>
       <tr data-lavish-revision="r14"><td>P7 Views</td><td>M5</td><td><code>ui/edit.rs</code>, grows <code>ui/mod.rs</code>, <code>ctl.rs</code>, <code>prompts/manager.md</code></td><td>Edit a setting and a rule in an editor pane opened from the AGENTS pane; ticker shows the validated reload; <code>[a]</code> jumps to a blocked worker</td><td>1 to 2 days</td></tr>
-      <tr data-lavish-revision="r15"><td>P8 Background agents</td><td>M7</td><td>grows <code>start.rs</code>, <code>watcher.rs</code>, <code>ctl.rs</code>, <code>ui/tree.rs</code>, <code>prompts/*.md</code></td><td>Section 16: <code>--session</code>, no worker tab, blocks routed manager first, rules R1 to R5 enforced</td><td>spike first, then 2 to 3 days</td></tr>
+      <tr data-lavish-revision="r16"><td>P8 Headless</td><td>M7</td><td>grows <code>watcher.rs</code>, <code>start.rs</code>, <code>ctl.rs</code>, <code>prompts/*.md</code>; deletes <code>ui/</code></td><td>Section 16: no TUI, watcher pane in the agents tab, blocks routed to the manager, rules R1 to R5 enforced</td><td>spike first, then 1.5 to 2 days</td></tr>
       <tr><td>P9 Polish</td><td>M6</td><td>README, error messages</td><td>Kill herdr mid-run, pane recovers; queue at cap works</td><td>1 day</td></tr>
     </tbody>
   </table></div>
   <p class="opacity-80">Total: about 7 to 10 working days. Each phase runs through no-mistakes before the next starts.</p>
 </section>
 
-<section class="space-y-4" data-lavish-revision="r15">
-  <h2 class="text-2xl font-semibold">16. Revision r15: attached manager, background agents, firstmate rules</h2>
-  <p class="opacity-80">Status: design only. Builds after P7 ships. Supersedes L2 (workers in a visible agents tab) once the P8 spike picks a mechanism.</p>
+<section class="space-y-4" data-lavish-revision="r16">
+  <h2 class="text-2xl font-semibold">16. Revision r16: drop the TUI, herdr is the view, firstmate rules</h2>
+  <p class="opacity-80">r16 replaces r15. User choice: herdr's own agent panel already shows every worker, so overseer drops its TUI. Workers keep running in the visible agents tab (L2 stays). Supersedes L1, section 5 and the P5 and P7 views.</p>
 
-  <h3 class="text-lg font-semibold">Idea</h3>
+  <h3 class="text-lg font-semibold">Layout (locked)</h3>
+  <pre class="text-xs leading-tight bg-base-200 p-3 rounded-box overflow-x-auto">tab 1: manager             &lt;- you talk here, nothing else
+tab 2: agents              &lt;- [overseer][fix-auth][lint-fix]...
+                              overseer = headless watcher pane, prints the ticker log
+                              workers  = one pane each, cwd = its worktree
+herdr agent panel          &lt;- the live view of every agent</pre>
   <ul class="list-disc pl-5 space-y-1">
-    <li><code>overseer --session &lt;id&gt;</code> makes an existing Claude Code session the manager. A resumed or idle session both work: overseer only wakes it and it calls <code>ctl</code>.</li>
-    <li>Workers run in the background. No tab is opened for them. The AGENTS tree is the one view of what every worker is doing.</li>
-    <li><kbd>enter</kbd> on a tree row optionally opens a pane running <code>claude --resume &lt;worker-session-id&gt;</code> for that worker. Closing it leaves the worker running.</li>
+    <li><strong>D1: No TUI.</strong> <code>ui/tree.rs</code>, <code>ui/edit.rs</code>, key handling and rendering are deleted. herdr's agent panel shows status; herdr focus steps into a worker.</li>
+    <li><strong>D2: The watcher stays, headless.</strong> The loop in <code>ui/mod.rs</code> moves to <code>watcher::run</code>: herdr event thread, tick, wakes, purge, validator start, merge poll, config.toml mtime reload. Output is plain log lines (the old ticker). G3 still holds: wakes drain only while it runs.</li>
+    <li><strong>D3: Watcher pane lives in the agents tab</strong> as its first pane, so tab 1 is the manager only. herdr keeps it visible and restartable.</li>
+    <li><strong>D4: Task state by CLI.</strong> <code>overseer ctl list</code> shows task, rule, profile and validating, shipped, merged. Config and rules are edited directly in your editor; <code>ctl spawn</code> already reads both fresh.</li>
+    <li><strong>D5: Attached manager.</strong> <code>ctl attach-manager</code> (entry point B, already built in P4) makes the calling session the manager. A <code>--session &lt;id&gt;</code> flag is added only if the spike shows attach-manager cannot cover a resumed or idle session.</li>
   </ul>
 
   <h3 class="text-lg font-semibold">Block handling (locked)</h3>
   <ol class="list-decimal pl-5 space-y-1">
-    <li>A worker blocks. The row shows blocked and the watcher wakes the manager (existing wake queue).</li>
-    <li>The manager reads the block with <code>ctl read</code>, then either instructs the worker (<code>ctl send</code>) or asks you in its own chat when the decision is yours.</li>
-    <li>You can answer from the tree: <kbd>a</kbd> on a blocked row approves, denies, or sends a one-line instruction.</li>
-    <li>The first answer wins. Overseer clears the block and delivers it to the worker.</li>
+    <li>A worker blocks. The watcher wakes the manager (existing wake queue).</li>
+    <li>The manager reads the block with <code>ctl read</code>, then instructs the worker with <code>ctl send</code>, or asks you in its chat when the decision is yours.</li>
+    <li>You can always step into the worker pane through herdr and answer directly. The TUI approve key from r15 is dropped with the TUI.</li>
   </ol>
 
   <h3 class="text-lg font-semibold">Rules taken from firstmate (locked)</h3>
   <div class="overflow-x-auto"><table class="table table-zebra">
     <thead><tr><th>#</th><th>Rule</th><th>How overseer enforces it</th></tr></thead>
     <tbody>
-      <tr><td>R1</td><td>The orchestrator is read-only. Only workers touch code.</td><td>Manager prompt (<code>manager.md</code>): never edit files, only dispatch and read. Prompt-level only, because an attached <code>--session</code> keeps its own tools.</td></tr>
+      <tr><td>R1</td><td>The orchestrator is read-only. Only workers touch code.</td><td>Manager prompt (<code>manager.md</code>): never edit files, only dispatch and read. Prompt-level only, because an attached session keeps its own tools.</td></tr>
       <tr><td>R2</td><td>Never merge a PR without the user's explicit approval.</td><td>Overseer has no merge code and detects merges from git only (G1). Worker, validator and manager prompts all forbid merging.</td></tr>
-      <tr><td>R3</td><td>Never tear down unlanded work.</td><td>Code gate in <code>git.rs</code>: before any worktree or branch removal (L4 step 1 and 2, scout purge, task failure), refuse if the worktree is dirty or its branch has commits that are in neither the remote default branch nor <code>origin/&lt;branch&gt;</code>. Refusal is shown in the ticker and wakes the manager. Needs an audit of the existing P5 and P6 purge paths first.</td></tr>
-      <tr><td>R4</td><td>Workers never address the user.</td><td>Workers only call <code>ctl report</code>. Blocks and questions go to the manager first (block handling above). The worker footer says so.</td></tr>
+      <tr><td>R3</td><td>Never tear down unlanded work.</td><td>Code gate in <code>git.rs</code>: before any worktree or branch removal (L4 step 1 and 2, scout purge, task failure), refuse if the worktree is dirty or its branch has commits that no remote-tracking ref and no other local branch contains. Refusal goes to the watcher log and wakes the manager once (<code>wake_once</code>, reason <code>unlanded</code>). Audit result: both removal paths (scout purge, merge poll) go through <code>git::worktree_remove</code>, so the gate lives there; the merge poll used to delete a branch removed on origin without landing. Known effect: a squash merge whose branch is deleted leaves its commits nowhere else, so that worktree is kept for you to remove by hand.</td></tr>
+      <tr><td>R4</td><td>Workers never address the user.</td><td>Workers only call <code>ctl report</code>. Blocks and questions go to the manager first. The worker footer says so.</td></tr>
       <tr><td>R5</td><td>Report outcomes faithfully.</td><td>Line in <code>worker_footer.md</code>, <code>validator.md</code> and <code>manager.md</code>: failures are reported plainly, never as success.</td></tr>
     </tbody>
   </table></div>
 
-  <h3 class="text-lg font-semibold">P8 spike (must run before any P8 code)</h3>
+  <h3 class="text-lg font-semibold">P8 spike (before P8 code)</h3>
   <ul class="list-disc pl-5 space-y-1">
-    <li><strong>Mechanism for "no tab".</strong> Option A: keep herdr panes, put them in a tab nobody opens, attach with <code>agent.focus</code>. This keeps every P3 to P6 path (status events, <code>agent.read</code>, purge). Option B: overseer-owned headless processes. This needs its own status, read and send paths. Probe A first; pick B only if A cannot meet the "background" intent.</li>
-    <li><strong>Headless permission prompts.</strong> Probe whether Claude Code's permission-prompt tool can route an approval request to overseer, which then follows the block-handling flow. Not yet verified.</li>
-    <li><strong>Attach semantics.</strong> Confirm <code>--resume</code> of a worker session opens the same conversation while the original process is still running, or whether attach must stop it first.</li>
-    <li><strong>Manager attach.</strong> Confirm how overseer wakes an already-running session by id (versus resuming it in a herdr pane) and what happens when the session is mid-turn.</li>
+    <li><strong>Attached manager.</strong> Does <code>ctl attach-manager</code> work from a resumed (<code>claude --resume &lt;id&gt;</code>) and an idle session, and do wakes reach it when it is mid-turn?</li>
+    <li><strong>Watcher pane in the agents tab.</strong> Create the agents tab with the watcher as its root pane at start, before any worker exists, and confirm workers split beside it.</li>
   </ul>
+
+  <h3 class="text-lg font-semibold">Build order</h3>
+  <ol class="list-decimal pl-5 space-y-1">
+    <li>R3 gate: audit purge paths, add the git.rs check, test. Own PR.</li>
+    <li>P8 spike: the two probes above.</li>
+    <li>P8: headless <code>watcher::run</code>, delete the TUI, watcher pane in the agents tab, <code>ctl list</code> task state, R1 R2 R4 R5 prompt lines.</li>
+    <li>P9 polish: README, herdr crash recovery, queue at cap.</li>
+  </ol>
 
   <h3 class="text-lg font-semibold">Open</h3>
   <ul class="list-disc pl-5 space-y-1">
-    <li>G2 (worker auto-approve) interacts with block handling: under auto mode, workers rarely block on permissions. Decide after the spike whether blocks are mostly questions and needs-decision reports.</li>
-    <li>R3 audit may change P5 purge behavior. If it does, that fix lands before P8 as its own commit.</li>
+    <li>G2 (worker auto-approve) means workers rarely block on permissions, so most blocks are questions and needs-decision reports.</li>
+    <li>P7 review leftover (validator keeps the old manager model after a config reload) is fixed inside headless <code>watcher::run</code> by re-deriving the validator launch on reload.</li>
   </ul>
 </section>
 
