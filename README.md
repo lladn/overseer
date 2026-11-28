@@ -133,7 +133,7 @@ lock         held by the running watcher
 Stopping or crashing the herdr server ends every pane process, including the manager and the watcher. After restarting herdr, run `overseer` again in the repo:
 
 - the manager and the watcher come back
-- each task whose pane has no agent becomes `gone`; its worktree and branch stay on disk
+- herdr restores the panes with their old ids. If it resumes the agents (`resume_agents_on_restore`, on by default), the old manager and workers come back and their tasks carry on. If a pane comes back as a fresh shell, its task becomes `gone`; its worktree and branch stay on disk. Which one you get is unverified until a real restart
 - the `gone` wake names the worktree and branch, and the new manager runs `ctl list` and `ctl wakes` first
 - a task stuck in `starting` for over 90 seconds is also marked `gone`
 - the watcher logs `herdr unreachable` once while herdr is down and `herdr back` when it answers

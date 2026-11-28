@@ -731,7 +731,7 @@ herdr agent panel          &lt;- the live view of every agent</pre>
         <li>(2) <code>server stop</code> and <code>kill -9</code> behave the same: every pane process dies, and on relaunch the workspace and pane layout is restored with the same pane ids, each pane a fresh shell with no agent.</li>
         <li>(3) Pane ids ARE reused after a restart, but each restored pane gets a new <code>terminal_id</code>. <code>ping</code> carries no server identity.</li>
         <li>(4) <code>update --handoff</code>: untested, user to run. It cannot be isolated from the default server.</li>
-        <li>Not tested: <code>[session] resume_agents_on_restore</code> (herdr may relaunch agents in restored panes).</li>
+        <li>Unverified until the user's real restart: <code>[session] resume_agents_on_restore</code> defaults to true, so herdr may relaunch the manager and workers in their old pane ids. Then tasks do NOT go <code>gone</code> and the old agents come back. Two outcomes: agents resumed (tasks carry on), or a fresh shell with no agent (task <code>gone</code>, worktree kept). The spike only saw the second, with plain shells.</li>
         <li>B3 decision: not built. Every use of a stored pane id (manager push, task validation, <code>start</code>'s known manager) goes through <code>agent.get</code> or the agents list, so a restored shell with no agent already reads as dead. A collision needs an unrelated agent started at the same id before the first tick.</li>
       </ul></li>
     <li><strong>B4: herdr unreachable is logged once</strong> until it comes back, then one "herdr back" line, instead of one line every 30s.</li>
