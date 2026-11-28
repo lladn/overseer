@@ -1,0 +1,152 @@
+# overseer
+
+One manager agent that dispatches worker agents into git worktrees, all inside [herdr](https://herdr.dev). You talk to the manager. It writes a brief per task, picks a model from your dispatch rules, and starts a worker in its own worktree and herdr pane. When a worker reports, the manager is woken.
+
+## Layout
+
+```
+herdr workspace (your repo)
+  tab 1: manager      you talk here, nothing else
+  tab 2: agents       overseer watcher pane, then one pane per worker (cwd = its worktree)
+```
+
+herdr's agent panel is the live view of every worker. `overseer ctl list` shows the same tasks as a table. The watcher is a headless process: it reconciles tasks against herdr, wakes the manager, purges finished panes, starts validators, polls for merges and starts queued tasks. Wakes and queued tasks only move while it runs.
+
+## Requirements
+
+- herdr, protocol 22 (tested on 0.9.5)
+- the `claude` CLI (other harnesses are listed in `dispatch.schema.json`)
+- git
+- Rust 1.98 to build
+- optional: `no-mistakes`, for the validator stage
+
+## Install
+
+```
+cargo install --path .
+cp -r skill/overseer ~/.claude/skills/
+```
+
+## Start
+
+There are two entry points. Both must run inside a herdr pane, from the repo root.
+
+- A: run `overseer`. The watcher starts in the agents tab and this pane becomes the manager.
+- B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
+
+## The flow
+
+1. You ask the manager for something.
+2. The manager writes a brief (`# Task`, `## Done when`, `## Delivery`) and runs `ctl spawn`.
+3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a pane in the agents tab and starts the worker with the brief.
+4. The worker reports with `ctl report`. The watcher turns reports into wakes and prompts the manager when it is idle.
+5. The manager reads the wake, tells you, and acks it.
+
+A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and opens the PR) or `scout` (read-only research, findings come back in the done message).
+
+Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
+
+When `limits.max_workers` tasks are active, a new spawn is stored as `queued` and the watcher starts it, oldest first, when a slot frees. A queued worktree branches from `HEAD` at launch time.
+
+## ctl commands
+
+`overseer ctl <command>`. The manager runs these; you can too.
+
+| Command | What it does |
+|---------|--------------|
+| `dispatch [--path <file>]` | Validate dispatch.json and show what each rule resolves to |
+| `spawn --rule <N\|default> --name <slug> --brief <file> [--shape ship\|scout] [--no-validate]` | Queue or start a worker. Prints JSON with the task id and status. Shape defaults to `ship` |
+| `report <verb> <msg>` | Worker side. Verbs: `working`, `paused`, `done`, `blocked`, `needs-decision`, `failed`, `shipped`. Task and state come from env |
+| `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
+| `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
+| `ack <seq>...` | Mark wakes handled |
+| `read <t_N> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
+| `attach-manager` | Make the calling Claude session the manager (entry point B) |
+
+Names are `[a-z0-9][a-z0-9-]*` and unique per project. Task ids look like `t_3`.
+
+## Config
+
+`~/.config/overseer/config.toml`. A missing file means the defaults below. Unknown keys are an error. The watcher reloads the file when it changes.
+
+```toml
+[manager]
+harness = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[dispatch]
+# path = "/path/to/dispatch.json"   # default: see below
+
+[limits]
+max_workers = 4          # active tasks at once; more are queued
+task_timeout_s = 1800    # seconds without a report before a stale wake
+
+[cleanup]
+close_done_panes = true  # close the pane of a finished worker
+merge_poll_s = 300       # seconds between merge checks of shipped tasks
+
+[validation]
+tool = "no-mistakes"     # or "none"
+```
+
+The herdr socket comes from `HERDR_SOCKET_PATH`, else `~/.config/herdr/herdr.sock`.
+
+## dispatch.json
+
+Rules that map a kind of task to a harness, model and effort. The format is firstmate's; the schema is `dispatch.schema.json`. The first rule whose `when` fits wins, otherwise `default`.
+
+```json
+{
+  "rules": [
+    {"when": "typo fix, rename, find usages", "use": {"harness": "claude", "model": "claude-haiku-5-5", "effort": "medium"}, "why": "cheap"}
+  ],
+  "default": {"harness": "claude", "model": "claude-sonnet-5-5", "effort": "medium"}
+}
+```
+
+Lookup order: `dispatch.path` in config.toml, then `./dispatch.json`, then `~/.config/overseer/dispatch.json`. The first one found is used whole, with no merge. Run `overseer ctl dispatch` to check it. Rule indices come from this list, so the manager re-reads it before each spawn.
+
+## Rules overseer holds to
+
+- R1: the manager is read-only. Only workers touch code. (Prompt-level: an attached session keeps its own tools.)
+- R2: nothing merges a PR but you. overseer has no merge code and detects merges from git.
+- R3: unlanded work is never torn down. Removing a worktree is refused when it has uncommitted changes or commits that exist on no remote-tracking ref and no other local branch. The refusal is logged and wakes the manager once.
+- R4: workers never address you. Questions go to the manager through `ctl report`.
+- R5: outcomes are reported faithfully. A failure is a failure.
+
+## State
+
+`~/.local/state/overseer/<repo dir name>/` (or under `$XDG_STATE_HOME`):
+
+```
+state.db     tasks, reports, wakes (SQLite)
+briefs/      the brief each worker gets, plus its intent copy
+reports/     scout findings
+drafts/      where the manager writes briefs
+manager.md   the manager prompt
+lock         held by the running watcher
+```
+
+## Recovery
+
+Stopping or crashing the herdr server ends every pane process, including the manager and the watcher. After restarting herdr, run `overseer` again in the repo:
+
+- the manager and the watcher come back
+- each task whose pane has no agent becomes `gone`; its worktree and branch stay on disk
+- the `gone` wake names the worktree and branch, and the new manager runs `ctl list` and `ctl wakes` first
+- a task stuck in `starting` for over 90 seconds is also marked `gone`
+- the watcher logs `herdr unreachable` once while herdr is down and `herdr back` when it answers
+
+overseer does not resume the old manager session and does not relaunch a gone worker. The manager decides what to do with gone tasks.
+
+## Known limits
+
+- A worktree is not a sandbox. Workers start with your default Claude permissions and can touch anything you can.
+- Wakes and the queue drain only while the watcher runs.
+- A squash merge whose branch is deleted leaves its commits nowhere else, so R3 keeps that worktree. Remove it by hand.
+- Config keys `[ui]`, `herdr.socket` and `manager.system_prompt` were removed in 0.1. A config that sets them no longer loads.
+
+## License
+
+See `LICENSE`.
