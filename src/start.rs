@@ -59,7 +59,9 @@ fn herdr_env(vars: &[&str]) -> Result<Vec<String>> {
     let vals = vars.iter().map(|k| std::env::var(k).ok());
     match vals.collect::<Option<Vec<_>>>() {
         Some(v) if std::env::var("HERDR_ENV").is_ok_and(|e| e == "1") => Ok(v),
-        _ => bail!("start herdr first"),
+        _ => bail!(
+            "run this inside a herdr pane (HERDR_ENV, HERDR_PANE_ID or HERDR_WORKSPACE_ID is missing)"
+        ),
     }
 }
 
@@ -97,7 +99,9 @@ pub fn start() -> Result<()> {
     let (own, workspace) = (env.remove(0), env.remove(0));
     let (repo, state, db) = project()?;
     if !watcher_free(&state)? {
-        bail!("overseer already runs for this project");
+        bail!(
+            "overseer already runs for this project: switch to its manager pane, or close that pane and the agents tab to start over"
+        );
     }
     let cfg = config::load()?;
     let d = load_dispatch(&cfg)?;

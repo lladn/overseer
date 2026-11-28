@@ -373,7 +373,7 @@ pub fn parse_task_id(s: &str) -> Result<i64> {
     s.strip_prefix("t_")
         .unwrap_or(s)
         .parse()
-        .with_context(|| format!("bad task id {s:?}"))
+        .with_context(|| format!("bad task id {s:?}: use t_3 or 3"))
 }
 
 /// `$XDG_STATE_HOME` or `~/.local/state`, then `overseer/<repo dir name>`.

@@ -60,7 +60,9 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
     }
     let target = match a.rule.as_str() {
         "default" => Target::Default,
-        n => Target::Rule(n.parse().with_context(|| format!("bad --rule {n:?}"))?),
+        n => Target::Rule(n.parse().with_context(|| {
+            format!("bad --rule {n:?}: use a rule number or \"default\" (see `ctl dispatch`)")
+        })?),
     };
     let r = d.resolve(target, harness::installed)?;
     for w in &r.launch.warnings {
@@ -109,7 +111,10 @@ fn check_brief(text: &str) -> Result<()> {
     .map(|(a, _)| *a)
     .collect();
     if !missing.is_empty() {
-        bail!("brief is missing heading(s): {}", missing.join(", "));
+        bail!(
+            "brief is missing heading(s): {}; add each as a markdown heading such as `## Done when`",
+            missing.join(", ")
+        );
     }
     Ok(())
 }
@@ -353,7 +358,11 @@ pub fn report(verb: &str, msg: &str) -> Result<()> {
     if !VERBS.contains(&verb) {
         bail!("bad verb {verb:?}: use one of {}", VERBS.join(", "));
     }
-    let var = |k| std::env::var(k).with_context(|| format!("{k} is not set"));
+    let var = |k| {
+        std::env::var(k).with_context(|| {
+            format!("{k} is not set: run this from a worker pane that overseer started")
+        })
+    };
     let id = store::parse_task_id(&var("OVERSEER_TASK")?)?;
     Store::open(Path::new(&var("OVERSEER_STATE")?))?.report(id, verb, msg)
 }
@@ -423,7 +432,8 @@ pub fn ack(seqs: &[String]) -> Result<()> {
     let seqs = (seqs.iter())
         .map(|s| {
             let n = s.strip_prefix('#').unwrap_or(s);
-            n.parse().with_context(|| format!("bad seq {s:?}"))
+            n.parse()
+                .with_context(|| format!("bad seq {s:?}: use the numbers from `ctl wakes`"))
         })
         .collect::<Result<Vec<i64>>>()?;
     let n = Store::open(&db_path()?)?.ack(&seqs)?;
@@ -438,7 +448,7 @@ pub fn read(task: &str, lines: u32) -> Result<()> {
     let store = Store::open(&db)?;
     let t = (store.tasks()?.into_iter())
         .find(|t| t.id == id)
-        .with_context(|| format!("no such task {task}"))?;
+        .with_context(|| format!("no such task {task}: run `ctl list` for the names"))?;
     // purged or gone: the pane is closed, so show what the worker reported instead
     let Some(pane) = t.pane_id else {
         for (verb, msg) in store.reports(id)? {

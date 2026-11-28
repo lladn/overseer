@@ -203,7 +203,10 @@ pub fn find(cfg: &Config) -> Result<PathBuf> {
         return Ok(p.clone());
     }
     let list: Vec<_> = tried.iter().map(|p| p.display().to_string()).collect();
-    bail!("no dispatch.json found, tried {}", list.join(", "))
+    bail!(
+        "no dispatch.json found, tried {}; create one or set dispatch.path in config.toml",
+        list.join(", ")
+    )
 }
 
 impl Dispatch {
