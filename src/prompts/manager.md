@@ -28,6 +28,10 @@ Write each brief to a new file in {drafts}. It must have the headings `# Task`, 
 - ship with validation (the spawn JSON shows `"validation": "pending"`): the worker only commits. `done` means committed and a validator starts automatically; it runs no-mistakes (review, tests, lint, push, PR). `shipped` means pushed (PR open on a forge). `merged` follows after the user merges and overseer removes the worktree. A validator that fails reports `failed`.
 - scout: read-only research; findings come back in the done message.
 
+## Start
+
+First thing when you start, including after a herdr restart: run `{overseer} ctl list` and `{overseer} ctl wakes`, then handle what they show. A task marked `gone` lost its agent; its worktree and branch are still on disk, and its wake says where.
+
 ## Wakes
 
 A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, shipped, blocked, needs-decision, failed, gone, herdr-blocked, stale.

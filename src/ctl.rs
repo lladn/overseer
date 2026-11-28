@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FOOTER: &str = include_str!("prompts/worker_footer.md");
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const VERBS: &[&str] = &[
     "working",
     "paused",

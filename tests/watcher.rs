@@ -63,6 +63,23 @@ fn missing_agent_becomes_gone_once() {
 }
 
 #[test]
+fn stuck_starting_task_becomes_gone_with_its_paths() {
+    let d = dir("stuck");
+    let f = Fake::start(&d, true, &[]);
+    let c = Client::new(&f.sock);
+    let mut s = store(&d);
+    s.report(1, "starting", "x").unwrap();
+    // still inside the launch window: left alone
+    let t0 = s.tasks().unwrap()[0].updated_at;
+    tick(&c, &mut s, &cfg(&d, true), t0 + 10).unwrap();
+    assert_eq!(s.tasks().unwrap()[0].status, "starting");
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(s.tasks().unwrap()[0].status, "gone");
+    let msg = s.wakes(true).unwrap()[0].msg.clone();
+    assert!(msg.contains("/x") && msg.contains("ov/a"), "{msg}");
+}
+
+#[test]
 fn idle_manager_gets_one_prompt() {
     let d = dir("idle");
     let f = Fake::start(&d, true, &[]);

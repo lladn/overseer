@@ -1,6 +1,6 @@
 //! Watcher: turns herdr state into wakes and pushes one prompt to an idle manager.
 
-use crate::ctl::{Start, launch_task, start_agent};
+use crate::ctl::{READY_TIMEOUT, Start, launch_task, start_agent};
 use crate::dispatch::{self, Profile, Target};
 use crate::herdr::{Client, Events};
 use crate::store::{Store, Task};
@@ -19,6 +19,9 @@ const VALIDATOR: &str = include_str!("prompts/validator.md");
 const TERMINAL: &[&str] = &["done", "failed", "gone", "shipped", "merged"];
 /// A validator pane may exist a moment before its agent does.
 const VALIDATOR_GRACE_S: i64 = 30;
+/// A launch gets the ready timeout plus this long to set the pane and report; then it is stuck.
+const STARTING_GRACE_S: i64 = READY_TIMEOUT.as_secs() as i64 + 30;
+const UNREACHABLE: &str = "herdr unreachable";
 const FALLBACK_TICK: Duration = Duration::from_secs(30);
 
 pub struct TickCfg {
@@ -61,19 +64,27 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
     let exe = &cfg.exe;
     let mut log = Vec::new();
     match c.agents() {
-        Err(e) => log.push(format!("herdr unreachable: {e:#}")),
+        Err(e) => log.push(format!("{UNREACHABLE}: {e:#}")),
         Ok(agents) => {
             for t in store.tasks()? {
-                let Some(pane) = &t.pane_id else { continue };
-                // starting: spawn sets the pane before agent.start, so it may have no agent yet
-                if t.status == "starting"
-                    || (t.status == "validating" && now - t.updated_at < VALIDATOR_GRACE_S)
-                {
+                let starting = t.status == "starting";
+                // spawn sets the pane before agent.start, so a fresh launch may have no agent yet
+                if starting && now - t.updated_at < STARTING_GRACE_S {
+                    continue;
+                }
+                let Some(pane) = &t.pane_id else {
+                    if starting {
+                        store.report(t.id, "gone", &gone_msg(&t, "launch never finished"))?;
+                        log.push(format!("{}: gone", t.name));
+                    }
+                    continue;
+                };
+                if t.status == "validating" && now - t.updated_at < VALIDATOR_GRACE_S {
                     continue;
                 }
                 let Some(a) = agents.iter().find(|a| &a.pane_id == pane) else {
                     if !TERMINAL.contains(&t.status.as_str()) {
-                        store.report(t.id, "gone", "herdr pane has no agent")?;
+                        store.report(t.id, "gone", &gone_msg(&t, "herdr pane has no agent"))?;
                         log.push(format!("{}: gone", t.name));
                     }
                     store.clear_pane(t.id)?;
@@ -152,6 +163,25 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
         }
     }
     Ok(log)
+}
+
+/// The gone wake says what is left on disk, so the manager can act on it.
+fn gone_msg(t: &Task, why: &str) -> String {
+    format!(
+        "{why}; worktree {} and branch {} are kept",
+        t.worktree, t.branch
+    )
+}
+
+/// Log "herdr unreachable" on the first failed tick only, and "herdr back" when it answers again.
+fn herdr_edge(down: &mut bool, lines: &mut Vec<String>) {
+    let now_down = lines.iter().any(|l| l.starts_with(UNREACHABLE));
+    if *down && now_down {
+        lines.retain(|l| !l.starts_with(UNREACHABLE));
+    } else if *down {
+        lines.push("herdr back".into());
+    }
+    *down = now_down;
 }
 
 /// Launch a claimed task on a thread: the readiness wait must not block the tick.
@@ -342,6 +372,7 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
     let mut last_tick = Instant::now();
     let mut last_poll = None::<Instant>;
     let polling = AtomicBool::new(false);
+    let mut herdr_down = false;
     let mut version = store.data_version()?;
     say(&store, [format!("watcher started for {}", repo.display())]);
     loop {
@@ -404,7 +435,10 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
             last_tick = Instant::now();
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
             match tick(c, &mut store, &tc, now) {
-                Ok(lines) => say(&store, lines),
+                Ok(mut lines) => {
+                    herdr_edge(&mut herdr_down, &mut lines);
+                    say(&store, lines);
+                }
                 Err(e) => say(&store, [format!("tick failed: {e:#}")]),
             }
             let mut panes: Vec<String> = (store.meta("manager_pane_id")?.into_iter())
@@ -462,6 +496,22 @@ mod tests {
         assert!(w.changed());
         assert!(!w.changed());
         std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn herdr_down_logs_once_then_back() {
+        let down = || vec![format!("{UNREACHABLE}: x")];
+        let (mut is_down, mut l) = (false, down());
+        herdr_edge(&mut is_down, &mut l);
+        assert_eq!(l.len(), 1);
+        l = down();
+        herdr_edge(&mut is_down, &mut l);
+        assert!(l.is_empty());
+        herdr_edge(&mut is_down, &mut l);
+        assert_eq!(l, ["herdr back"]);
+        l.clear();
+        herdr_edge(&mut is_down, &mut l);
+        assert!(l.is_empty());
     }
 
     #[test]
