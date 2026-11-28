@@ -1,18 +1,25 @@
 //! Watcher: turns herdr state into wakes and pushes one prompt to an idle manager.
 
 use crate::ctl::{Start, start_agent};
-use crate::git;
-use crate::herdr::Client;
+use crate::dispatch::{self, Profile, Target};
+use crate::herdr::{Client, Events};
 use crate::store::{Store, Task};
-use anyhow::{Context, Result};
+use crate::{config, git, harness};
+use anyhow::{Context, Result, bail};
 use serde_json::json;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VALIDATOR: &str = include_str!("prompts/validator.md");
 /// Statuses nothing more is expected from; no stale/blocked/gone wakes.
 const TERMINAL: &[&str] = &["done", "failed", "gone", "shipped", "merged"];
 /// A validator pane may exist a moment before its agent does.
 const VALIDATOR_GRACE_S: i64 = 30;
+const FALLBACK_TICK: Duration = Duration::from_secs(30);
 
 pub struct TickCfg {
     pub exe: String,
@@ -23,6 +30,28 @@ pub struct TickCfg {
     /// Launch (herdr kind and args) for the validator agent.
     pub validator_kind: String,
     pub validator_args: Vec<String>,
+}
+
+impl TickCfg {
+    /// Tick settings for `cfg`; the validator runs on the manager's profile.
+    pub fn new(cfg: &config::Config, repo: &Path, db: &Path) -> Result<Self> {
+        let m = &cfg.manager;
+        let validator = harness::launch(&Profile {
+            harness: m.harness.clone(),
+            model: Some(m.model.clone()),
+            effort: Some(m.effort.clone()),
+            provider: None,
+        })?;
+        Ok(Self {
+            exe: std::env::current_exe()?.to_string_lossy().into_owned(),
+            repo: repo.to_path_buf(),
+            db: db.to_path_buf(),
+            stale_after_s: cfg.limits.task_timeout_s,
+            close_done_panes: cfg.cleanup.close_done_panes,
+            validator_kind: validator.kind.into(),
+            validator_args: validator.args,
+        })
+    }
 }
 
 /// One pass: reconcile tasks against herdr, then nudge the manager. Returns log lines.
@@ -195,4 +224,242 @@ pub fn poll_merges(repo: &Path, db: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(log)
+}
+
+enum Msg {
+    Herdr,
+    /// The stream with this id ended or failed.
+    StreamEnded(u64),
+    /// Log lines from a finished merge poll.
+    Merges(Vec<String>),
+}
+
+/// The live herdr subscription: the pane set it covers and a handle to shut it down.
+struct Sub {
+    id: u64,
+    panes: Vec<String>,
+    closer: UnixStream,
+}
+
+/// Polls a file's mtime. A missing file reads as `None`.
+struct Watch {
+    path: PathBuf,
+    seen: Option<SystemTime>,
+}
+
+impl Watch {
+    fn new(path: PathBuf) -> Self {
+        let seen = mtime(&path);
+        Self { path, seen }
+    }
+
+    fn changed(&mut self) -> bool {
+        let now = mtime(&self.path);
+        std::mem::replace(&mut self.seen, now) != now
+    }
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// One timestamped log line on stdout per entry.
+fn say(store: &Store, lines: impl IntoIterator<Item = String>) {
+    for l in lines {
+        println!("{} {l}", store.clock().unwrap_or_default());
+    }
+}
+
+/// Log lines for a dispatch.json (re)load.
+fn dispatch_report(path: &Path) -> Vec<String> {
+    let (d, warnings) = match dispatch::load(path) {
+        Ok(x) => x,
+        Err(e) => return vec![format!("dispatch error: {e:#}")],
+    };
+    let mut lines = vec![format!("dispatch reloaded: {} rules", d.rules.len())];
+    lines.extend(warnings.into_iter().map(|w| format!("warn: {w}")));
+    let targets = (0..d.rules.len())
+        .map(Target::Rule)
+        .chain([Target::Default]);
+    for t in targets {
+        if let Err(e) = d.resolve(t, harness::installed) {
+            lines.push(format!("{e:#}"));
+        }
+    }
+    lines
+}
+
+/// The dispatch file to watch: the one `find` picks, else the global location.
+fn dispatch_path(cfg: &config::Config) -> PathBuf {
+    let p = dispatch::find(cfg)
+        .ok()
+        .or_else(|| Some(config::path()?.with_file_name("dispatch.json")))
+        .unwrap_or_else(|| "dispatch.json".into());
+    std::path::absolute(&p).unwrap_or(p)
+}
+
+fn watch_events(events: Events, id: u64, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        for e in events {
+            if e.is_err() || tx.send(Msg::Herdr).is_err() {
+                break;
+            }
+        }
+        let _ = tx.send(Msg::StreamEnded(id));
+    });
+}
+
+/// The headless watcher loop: ticks on herdr events and db changes, polls merges,
+/// reloads config and dispatch, and logs one line per event. Runs until a fatal error.
+pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<()> {
+    let mut store = Store::open(db)?;
+    store.reset_unacked_pushes()?;
+    let mut tc = TickCfg::new(cfg, repo, db)?;
+    let mut merge_poll = Duration::from_secs(cfg.cleanup.merge_poll_s);
+    let mut config_watch = Watch::new(config::path().unwrap_or_default());
+    let mut dispatch_watch = Watch::new(dispatch_path(cfg));
+    let mut live_cfg = None::<config::Config>;
+    let (tx, rx) = mpsc::channel();
+    let mut sub: Option<Sub> = None;
+    let mut next_id = 0;
+    let mut dirty = true;
+    let mut last_tick = Instant::now();
+    let mut last_poll = None::<Instant>;
+    let polling = AtomicBool::new(false);
+    let mut version = store.data_version()?;
+    say(&store, [format!("watcher started for {}", repo.display())]);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Msg::Herdr) => dirty = true,
+            Ok(Msg::Merges(lines)) => {
+                polling.store(false, Ordering::Relaxed);
+                say(&store, lines);
+            }
+            Ok(Msg::StreamEnded(id)) => {
+                if sub.as_ref().is_some_and(|s| s.id == id) {
+                    sub = None;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
+        }
+        let mut reloaded = false;
+        if config_watch.changed() {
+            match config::load().and_then(|new| Ok((TickCfg::new(&new, repo, db)?, new))) {
+                Ok((new_tc, new)) => {
+                    tc = new_tc;
+                    merge_poll = Duration::from_secs(new.cleanup.merge_poll_s);
+                    say(&store, ["config reloaded".to_string()]);
+                    live_cfg = Some(new);
+                    reloaded = true;
+                }
+                Err(e) => say(&store, [format!("config error: {e:#}")]),
+            }
+        }
+        // dispatch.path may have moved, or a missing file may now exist elsewhere
+        if reloaded || !dispatch_watch.path.is_file() {
+            let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
+            if p != dispatch_watch.path {
+                dispatch_watch = Watch::new(p);
+                say(&store, dispatch_report(&dispatch_watch.path));
+            }
+        }
+        if dispatch_watch.changed() {
+            say(&store, dispatch_report(&dispatch_watch.path));
+        }
+        if last_poll.is_none_or(|t| t.elapsed() >= merge_poll)
+            && !polling.swap(true, Ordering::Relaxed)
+        {
+            last_poll = Some(Instant::now());
+            let tx = tx.clone();
+            let (repo, db) = (tc.repo.clone(), tc.db.clone());
+            std::thread::spawn(move || {
+                let lines = poll_merges(&repo, &db)
+                    .unwrap_or_else(|e| vec![format!("merge poll failed: {e:#}")]);
+                // the loop clears `polling` on receipt; if it is gone nothing matters
+                let _ = tx.send(Msg::Merges(lines));
+            });
+        }
+        let v = store.data_version()?;
+        dirty |= v != version;
+        version = v;
+        if dirty || last_tick.elapsed() >= FALLBACK_TICK {
+            dirty = false;
+            last_tick = Instant::now();
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+            match tick(c, &mut store, &tc, now) {
+                Ok(lines) => say(&store, lines),
+                Err(e) => say(&store, [format!("tick failed: {e:#}")]),
+            }
+            let mut panes: Vec<String> = (store.meta("manager_pane_id")?.into_iter())
+                .chain(store.tasks()?.into_iter().filter_map(|t| t.pane_id))
+                .collect();
+            panes.sort();
+            panes.dedup();
+            if sub.as_ref().is_none_or(|s| s.panes != panes) {
+                let mut subs = vec![
+                    json!({"type": "pane.closed"}),
+                    json!({"type": "tab.closed"}),
+                    json!({"type": "pane.agent_detected"}),
+                ];
+                subs.extend(
+                    panes
+                        .iter()
+                        .map(|p| json!({"type": "pane.agent_status_changed", "pane_id": p})),
+                );
+                match c.subscribe(subs).and_then(|ev| Ok((ev.closer()?, ev))) {
+                    Ok((closer, ev)) => {
+                        if let Some(old) = sub.take() {
+                            let _ = old.closer.shutdown(Shutdown::Both);
+                        }
+                        next_id += 1;
+                        watch_events(ev, next_id, tx.clone());
+                        sub = Some(Sub {
+                            id: next_id,
+                            panes,
+                            closer,
+                        });
+                    }
+                    Err(e) => say(&store, [format!("subscribe failed: {e:#}")]),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+
+    #[test]
+    fn watch_sees_create_and_modify() {
+        let p = std::env::temp_dir().join(format!("overseer-watch-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let mut w = Watch::new(p.clone());
+        assert!(!w.changed());
+        let f = File::create(&p).unwrap();
+        assert!(w.changed());
+        assert!(!w.changed());
+        f.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(w.changed());
+        assert!(!w.changed());
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn reload_rederives_validator_launch() {
+        let mut cfg = config::Config::default();
+        let old = TickCfg::new(&cfg, Path::new("/r"), Path::new("/d")).unwrap();
+        cfg.manager.model = "other-model".into();
+        cfg.limits.task_timeout_s = 7;
+        let new = TickCfg::new(&cfg, Path::new("/r"), Path::new("/d")).unwrap();
+        assert!(
+            old.validator_args
+                .contains(&"claude-sonnet-5-5".to_string())
+        );
+        assert!(new.validator_args.contains(&"other-model".to_string()));
+        assert_eq!(new.stale_after_s, 7);
+    }
 }

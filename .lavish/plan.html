@@ -671,24 +671,25 @@ herdr agent panel          &lt;- the live view of every agent</pre>
     </tbody>
   </table></div>
 
-  <h3 class="text-lg font-semibold">P8 spike (before P8 code)</h3>
+  <h3 class="text-lg font-semibold">P8 spike (done, passed)</h3>
   <ul class="list-disc pl-5 space-y-1">
-    <li><strong>Attached manager.</strong> Does <code>ctl attach-manager</code> work from a resumed (<code>claude --resume &lt;id&gt;</code>) and an idle session, and do wakes reach it when it is mid-turn?</li>
-    <li><strong>Watcher pane in the agents tab.</strong> Create the agents tab with the watcher as its root pane at start, before any worker exists, and confirm workers split beside it.</li>
+    <li><strong>Attached manager.</strong> A hand-resumed <code>claude --resume &lt;id&gt;</code> pane is detected by herdr as agent <code>claude</code>, status <code>idle</code>. <code>ctl attach-manager</code> from it sets <code>manager_pane_id</code> and starts the watcher. It has no <code>interactive_ready</code> field (only <code>agent.start</code> sessions do); the watcher only checks <code>agent_status</code>, so that is fine. No <code>--session</code> flag is needed (D5).</li>
+    <li><strong>Wakes mid-turn.</strong> A wake filed while the manager is mid-turn stays queued (<code>pushed_at</code> null) for the whole turn and is pushed right after it ends. <code>watcher::tick</code> is correct as is.</li>
+    <li><strong>Watcher pane in the agents tab.</strong> A tab created with <code>tab.create</code> label <code>agents</code>, with a long-running process in its root pane, lets <code>open_pane</code> split workers to the right of it. The watcher pane stays alive. No change to <code>open_pane</code>.</li>
   </ul>
 
   <h3 class="text-lg font-semibold">Build order</h3>
   <ol class="list-decimal pl-5 space-y-1">
     <li>R3 gate: audit purge paths, add the git.rs check, test. Own PR.</li>
-    <li>P8 spike: the two probes above.</li>
-    <li>P8: headless <code>watcher::run</code>, delete the TUI, watcher pane in the agents tab, <code>ctl list</code> task state, R1 R2 R4 R5 prompt lines.</li>
+    <li>P8 spike: done, see above.</li>
+    <li>P8 (built): headless <code>watcher::run</code>, TUI deleted, watcher pane in the agents tab (hidden <code>overseer watch</code>; <code>overseer</code> execs the manager in its own pane), <code>ctl list</code> table plus <code>--json</code>, R1 R2 R4 R5 prompt lines.</li>
     <li>P9 polish: README, herdr crash recovery, queue at cap.</li>
   </ol>
 
   <h3 class="text-lg font-semibold">Open</h3>
   <ul class="list-disc pl-5 space-y-1">
     <li>G2 (worker auto-approve) means workers rarely block on permissions, so most blocks are questions and needs-decision reports.</li>
-    <li>P7 review leftover (validator keeps the old manager model after a config reload) is fixed inside headless <code>watcher::run</code> by re-deriving the validator launch on reload.</li>
+    <li>P7 review leftover (validator keeps the old manager model after a config reload) is fixed (built in P8): <code>watcher::run</code> rebuilds <code>TickCfg</code>, including the validator launch, on every config reload.</li>
   </ul>
 </section>
 

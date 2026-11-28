@@ -14,3 +14,5 @@ Report status with `{overseer} ctl report <verb> "<one line>"`. The task and sta
 Ship shape: {ship_delivery}
 
 Scout shape: do not modify the repo. Write findings to {report_path} and summarize them in the done message.
+
+Never address the user. Questions and blocks go through `{overseer} ctl report needs-decision "<question>"` or `ctl report blocked "<why>"`; the manager relays them. Never merge a PR: only the user merges. Report failures plainly as failed, never as success.

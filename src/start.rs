@@ -3,11 +3,13 @@
 use crate::dispatch::{self, Dispatch, Profile};
 use crate::herdr::Client;
 use crate::store::Store;
-use crate::{config, git, harness, store, ui};
+use crate::{config, ctl, git, harness, store, watcher};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::fs::{File, TryLockError};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const MANAGER: &str = include_str!("prompts/manager.md");
 
@@ -73,22 +75,28 @@ fn load_dispatch(cfg: &config::Config) -> Result<Dispatch> {
     Ok(d)
 }
 
-fn pane_below(c: &Client, pane: &str, repo: &Path, db: &Path) -> Result<String> {
-    let r = c.call(
-        "pane.split",
-        json!({"target_pane_id": pane, "direction": "down", "ratio": 0.7, "cwd": repo,
-               "env": {"OVERSEER_STATE": db}}),
-    )?;
-    let id = r["pane"]["pane_id"].as_str();
-    Ok(id.context("herdr reply has no pane_id")?.to_string())
+/// True if no watcher holds the project lock.
+fn watcher_free(state: &Path) -> Result<bool> {
+    try_lock(&lock_file(state)?)
 }
 
-/// No-arg `overseer`: run in a herdr pane; spawns the manager above and watches.
+/// Run the watcher in the root pane of the `agents` tab (a new pane there if the tab exists).
+/// The watcher process takes the project lock itself.
+fn start_watcher(c: &Client, workspace: &str, repo: &Path, db: &Path) -> Result<()> {
+    let env = json!({"OVERSEER_STATE": db});
+    let pane = ctl::open_pane(c, workspace, &repo.to_string_lossy(), &env)?;
+    let text = format!("'{}' watch\n", exe()?);
+    c.call("pane.send_text", json!({"pane_id": pane, "text": text}))?;
+    Ok(())
+}
+
+/// No-arg `overseer`: run in a herdr pane. Starts the watcher in the agents tab, then
+/// this pane becomes the manager (the process execs the harness).
 pub fn start() -> Result<()> {
-    let own = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?.remove(0);
+    let mut env = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?;
+    let (own, workspace) = (env.remove(0), env.remove(0));
     let (repo, state, db) = project()?;
-    let lock = lock_file(&state)?;
-    if !try_lock(&lock)? {
+    if !watcher_free(&state)? {
         bail!("overseer already runs for this project");
     }
     let cfg = config::load()?;
@@ -99,57 +107,55 @@ pub fn start() -> Result<()> {
         Some(p) if c.agents()?.iter().any(|a| a.pane_id == p) => Some(p),
         _ => None,
     };
+    let m = &cfg.manager;
+    let mut l = harness::launch(&Profile {
+        harness: m.harness.clone(),
+        model: Some(m.model.clone()),
+        effort: Some(m.effort.clone()),
+        provider: None,
+    })?;
+    l.warnings.iter().for_each(|w| eprintln!("warn: {w}"));
     if let Some(p) = known {
         println!("manager in pane {p}");
-    } else {
-        let new = pane_below(&c, &own, &repo, &db)?;
-        c.call(
-            "pane.swap",
-            json!({"source_pane_id": own, "target_pane_id": new}),
-        )?;
-        let m = &cfg.manager;
-        let mut l = harness::launch(&Profile {
-            harness: m.harness.clone(),
-            model: Some(m.model.clone()),
-            effort: Some(m.effort.clone()),
-            provider: None,
-        })?;
-        l.warnings.iter().for_each(|w| eprintln!("warn: {w}"));
-        // herdr rejects multi-line args, so the prompt goes by file
-        let prompt = state.join("manager.md");
-        std::fs::write(&prompt, manager_prompt(&exe()?, &state, &d))?;
-        l.args.push("--append-system-prompt-file".into());
-        l.args.push(prompt.to_string_lossy().into_owned());
-        let started = c.call(
-            "agent.start",
-            json!({"pane_id": new, "name": "manager", "kind": l.kind, "args": l.args}),
-        );
-        if let Err(e) = started {
-            let _ = c.call("pane.close", json!({"pane_id": new}));
-            return Err(e);
-        }
-        store.set_meta("manager_pane_id", &new)?;
-        println!("manager started in pane {new}");
+        return start_watcher(&c, &workspace, &repo, &db);
     }
+    // the harness takes the prompt by file: herdr rejects multi-line args
+    let prompt = state.join("manager.md");
+    std::fs::write(&prompt, manager_prompt(&exe()?, &state, &d))?;
+    l.args.push("--append-system-prompt-file".into());
+    l.args.push(prompt.to_string_lossy().into_owned());
+    store.set_meta("manager_pane_id", &own)?;
     drop(store);
-    // `lock` stays alive until the UI returns, which is the life of the process
-    let r = ui::run(&c, &db, &repo, &cfg);
-    drop(lock);
-    r
+    start_watcher(&c, &workspace, &repo, &db)?;
+    // only returns on failure
+    Err(Command::new(l.kind)
+        .args(&l.args)
+        .env("OVERSEER_STATE", &db)
+        .exec()
+        .into())
+}
+
+/// Hidden `overseer watch`: the watcher process, run in the agents tab. Holds the project lock.
+pub fn watch() -> Result<()> {
+    let (repo, state, db) = project()?;
+    let lock = lock_file(&state)?;
+    if !try_lock(&lock)? {
+        bail!("a watcher already runs for this project");
+    }
+    let cfg = config::load()?;
+    let c = Client::from_env()?;
+    // `lock` stays held for the life of the process
+    watcher::run(&c, &db, &repo, &cfg)
 }
 
 /// `ctl attach-manager`: make the calling session the manager and print its instructions.
 pub fn attach_manager() -> Result<()> {
-    let pane = herdr_env(&["HERDR_PANE_ID"])?.remove(0);
+    let mut env = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?;
+    let (pane, workspace) = (env.remove(0), env.remove(0));
     let (repo, state, db) = project()?;
     Store::open(&db)?.set_meta("manager_pane_id", &pane)?;
-    let lock = lock_file(&state)?;
-    if try_lock(&lock)? {
-        drop(lock);
-        let c = Client::from_env()?;
-        let new = pane_below(&c, &pane, &repo, &db)?;
-        let text = format!("'{}'\n", exe()?);
-        c.call("pane.send_text", json!({"pane_id": new, "text": text}))?;
+    if watcher_free(&state)? {
+        start_watcher(&Client::from_env()?, &workspace, &repo, &db)?;
     }
     let d = load_dispatch(&config::load()?)?;
     println!("{}", manager_prompt(&exe()?, &state, &d));

@@ -8,3 +8,5 @@ You are the overseer validator for task {task} on branch {branch}, in this git w
 6. On failure: `{overseer} ctl report failed "<step>: <one line>"`.
 
 Never push or open a PR yourself. Never reset or force-push the branch; commit follow-up fixes on top.
+
+Never merge a PR: only the user merges. Report failures plainly, never as success: a gate that did not pass is `failed`, not `shipped`.
