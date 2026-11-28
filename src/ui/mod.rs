@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use serde_json::json;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -92,6 +92,16 @@ fn dispatch_report(path: &Path) -> Vec<String> {
     lines
 }
 
+/// The dispatch file to watch and edit: the one `find` picks, else the global
+/// location so [d] can create it. Absolute, since the editor pane runs in the repo root.
+fn dispatch_path(cfg: &config::Config) -> PathBuf {
+    let p = dispatch::find(cfg)
+        .ok()
+        .or_else(|| Some(config::path()?.with_file_name("dispatch.json")))
+        .unwrap_or_else(|| "dispatch.json".into());
+    std::path::absolute(&p).unwrap_or(p)
+}
+
 fn watch(events: Events, id: u64, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         for e in events {
@@ -114,7 +124,8 @@ fn event_loop(
     let mut merge_poll = Duration::from_secs(cfg.cleanup.merge_poll_s);
     let own_pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();
     let mut config_watch = edit::Watch::new(config::path().unwrap_or_default());
-    let mut dispatch_watch = edit::Watch::new(dispatch::find(cfg).unwrap_or_default());
+    let mut dispatch_watch = edit::Watch::new(dispatch_path(cfg));
+    let mut live_cfg = None::<config::Config>;
     let (tx, rx) = mpsc::channel();
     let keys = tx.clone();
     std::thread::spawn(move || {
@@ -202,6 +213,7 @@ fn event_loop(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
         }
+        let mut reloaded = false;
         if config_watch.changed() {
             match config::load() {
                 Ok(new) => {
@@ -209,17 +221,20 @@ fn event_loop(
                     tc.close_done_panes = new.cleanup.close_done_panes;
                     merge_poll = Duration::from_secs(new.cleanup.merge_poll_s);
                     say(&mut ticker, store, "config reloaded".into());
-                    // dispatch.path may have moved
-                    if let Ok(p) = dispatch::find(&new)
-                        && p != dispatch_watch.path
-                    {
-                        dispatch_watch = edit::Watch::new(p);
-                        dispatch_report(&dispatch_watch.path)
-                            .into_iter()
-                            .for_each(|l| say(&mut ticker, store, l));
-                    }
+                    live_cfg = Some(new);
+                    reloaded = true;
                 }
                 Err(e) => say(&mut ticker, store, format!("config error: {e:#}")),
+            }
+        }
+        // dispatch.path may have moved, or a missing file may now exist elsewhere
+        if reloaded || !dispatch_watch.path.is_file() {
+            let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
+            if p != dispatch_watch.path {
+                dispatch_watch = edit::Watch::new(p);
+                dispatch_report(&dispatch_watch.path)
+                    .into_iter()
+                    .for_each(|l| say(&mut ticker, store, l));
             }
         }
         if dispatch_watch.changed() {
