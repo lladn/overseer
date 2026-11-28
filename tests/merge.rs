@@ -89,6 +89,7 @@ fn merged_branches_are_cleaned_up_and_unlanded_work_is_kept() {
             .collect()
     };
     assert_eq!(unlanded(&s), ["c", "d"]);
-    watcher::poll_merges(&repo, &db).unwrap();
+    let again = watcher::poll_merges(&repo, &db).unwrap();
+    assert!(again.is_empty(), "{again:?}");
     assert_eq!(unlanded(&s), ["c", "d"]);
 }
