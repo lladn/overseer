@@ -306,7 +306,41 @@ pub fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<
         "pane.split",
         json!({"target_pane_id": last["pane_id"], "direction": "right", "cwd": cwd, "env": env, "focus": false}),
     )?;
+    // a failed rebalance only leaves the panes uneven
+    if let Err(e) = even_widths(c, &tab["tab_id"]) {
+        eprintln!("warn: could not even out the agents tab: {e:#}");
+    }
     pane_id(&r["pane"])
+}
+
+/// Each split of the last pane halves it; set every ratio on the right spine so the panes end up equal.
+fn even_widths(c: &Client, tab_id: &Value) -> Result<()> {
+    let layout = c.call("layout.export", json!({"tab_id": tab_id}))?;
+    for (i, ratio) in spine_ratios(&layout["layout"]["root"])
+        .into_iter()
+        .enumerate()
+    {
+        let params = json!({"tab_id": tab_id, "path": vec![true; i], "ratio": ratio});
+        c.call("layout.set_split_ratio", params)?;
+    }
+    Ok(())
+}
+
+/// For each right split down the spine, the share of its width its first child should get.
+fn spine_ratios(root: &Value) -> Vec<f64> {
+    fn leaves(n: &Value) -> f64 {
+        if n["type"] == "split" {
+            leaves(&n["first"]) + leaves(&n["second"])
+        } else {
+            1.0
+        }
+    }
+    let (mut out, mut n) = (Vec::new(), root);
+    while n["type"] == "split" && n["direction"] == "right" {
+        out.push(leaves(&n["first"]) / leaves(n));
+        n = &n["second"];
+    }
+    out
 }
 
 fn pane_id(v: &Value) -> Result<String> {
@@ -486,6 +520,14 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spine_ratios_equalize_a_chain() {
+        let pane = |id| json!({"type": "pane", "pane_id": id});
+        let split = |a, b| json!({"type": "split", "direction": "right", "ratio": 0.5, "first": a, "second": b});
+        let root = split(pane("1"), split(pane("2"), split(pane("3"), pane("4"))));
+        assert_eq!(spine_ratios(&root), [0.25, 1.0 / 3.0, 0.5]);
+    }
 
     #[test]
     fn table_shows_profile_and_blanks() {

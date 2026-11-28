@@ -235,13 +235,10 @@ $ overseer ctl ack 7</code></pre>
   <div class="overflow-x-auto"><table class="table">
     <thead><tr><th>Key</th><th>Default</th><th>Purpose</th></tr></thead>
     <tbody>
-      <tr><td><code>herdr.socket</code></td><td>$HERDR_SOCKET_PATH or ~/.config/herdr/herdr.sock</td><td>Where to connect</td></tr>
-      <tr><td><code>manager.harness / model / effort</code></td><td>claude / sonnet / high</td><td>The one agent you talk to</td></tr>
-      <tr><td><code>manager.system_prompt</code></td><td>built in</td><td>Tells the manager to use <code>overseer ctl</code> and shows it the rules</td></tr>
+      <tr><td><code>manager.harness / model / effort</code></td><td>claude / claude-sonnet-5-5 / high</td><td>The one agent you talk to</td></tr>
       <tr><td><code>dispatch.path</code></td><td>auto lookup</td><td>Override dispatch.json location</td></tr>
       <tr><td><code>limits.max_workers</code></td><td>4</td><td>Concurrency cap; extra tasks queue</td></tr>
-      <tr><td><code>limits.task_timeout_s</code></td><td>1800</td><td>Default wait timeout</td></tr>
-      <tr><td><code>ui.theme, ui.keys</code></td><td>dark, vim-ish</td><td>Look and keybindings</td></tr>
+      <tr><td><code>limits.task_timeout_s</code></td><td>1800</td><td>Seconds without a report before a stale wake</td></tr>
       <tr data-lavish-revision="r5"><td><code>cleanup.close_done_panes</code></td><td>true</td><td>Auto-purge finished workers (see L4)</td></tr>
     </tbody>
   </table></div>
@@ -737,7 +734,7 @@ herdr agent panel          &lt;- the live view of every agent</pre>
   <ul class="list-disc pl-5 space-y-1">
     <li><strong>C: README.md</strong> covers what overseer is, the layout, requirements (herdr protocol 22, tested on 0.9.5; claude CLI; git; Rust 1.98 to build; optional no-mistakes), install (<code>cargo install --path .</code>, copy <code>skill/overseer</code> to <code>~/.claude/skills/</code>), both entry points, the flow, every <code>ctl</code> command, <code>config.toml</code> with defaults, <code>dispatch.json</code>, R1 to R5, the state dir, recovery from B, and known limits (G2 a worktree is not a sandbox, G3, squash merge keeps the worktree). <code>skill/overseer/SKILL.md</code> still says the overseer pane opens below the session; it now opens in the agents tab.</li>
     <li><strong>D: Errors.</strong> Go through every <code>bail!</code> and <code>context</code> a user can see. Reword only the ones that do not name the fix, such as <code>start herdr first</code>.</li>
-    <li><strong>E: Cleanup.</strong> Remove <code>[ui]</code>, <code>herdr.socket</code> and <code>manager.system_prompt</code>: nothing reads them. This is a known break for a config that sets them, which is accepted for v0.1; the user's own config sets none of them. Update the section 5 settings table. Worker width: each split halves the last pane. If the herdr API schema (<code>herdr api schema</code>) has an even-layout or split-ratio option, use it; if not, record that and change nothing.</li>
+    <li><strong>E: Cleanup.</strong> Remove <code>[ui]</code>, <code>herdr.socket</code> and <code>manager.system_prompt</code>: nothing reads them. This is a known break for a config that sets them, which is accepted for v0.1; the user's own config sets none of them. Update the section 5 settings table. Worker width: each split halves the last pane. If the herdr API schema (<code>herdr api schema</code>) has an even-layout or split-ratio option, use it; if not, record that and change nothing. <strong>Result (built):</strong> herdr has <code>layout.export</code> and <code>layout.set_split_ratio</code> (the ratio is the first child's share, the path is one bool per level, true is the second child). After each split, <code>open_pane</code> sets every ratio on the right spine to leaves(first)/leaves(node), so all worker panes are equal width. A failed rebalance only warns.</li>
   </ul>
 </section>
 
