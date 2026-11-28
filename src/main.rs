@@ -18,6 +18,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Ctl,
     },
+    /// The watcher process; `overseer` starts it in the agents tab
+    #[command(hide = true)]
+    Watch,
 }
 
 #[derive(Subcommand)]
@@ -45,7 +48,11 @@ enum Ctl {
     /// Worker status report (task and state come from env)
     Report { verb: String, msg: String },
     /// Show all tasks reconciled against herdr
-    List,
+    List {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
     /// Unacknowledged worker events
     Wakes {
         /// Include acknowledged ones
@@ -70,6 +77,7 @@ enum Ctl {
 fn main() {
     let r = match Cli::parse().cmd {
         None => overseer::start::start(),
+        Some(Cmd::Watch) => overseer::start::watch(),
         Some(Cmd::Ctl { cmd }) => match cmd {
             Ctl::Dispatch { path } => overseer::ctl::dispatch(path),
             Ctl::Spawn {
@@ -86,7 +94,7 @@ fn main() {
                 no_validate,
             }),
             Ctl::Report { verb, msg } => overseer::ctl::report(&verb, &msg),
-            Ctl::List => overseer::ctl::list(),
+            Ctl::List { json } => overseer::ctl::list(json),
             Ctl::Wakes { all } => overseer::ctl::wakes(all),
             Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
             Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),

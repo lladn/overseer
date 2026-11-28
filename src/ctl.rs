@@ -248,8 +248,8 @@ pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<
     Ok(())
 }
 
-/// Pane for a new worker: a new `agents` tab, or a split of its last pane.
-fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<String> {
+/// Pane for a new agents-tab process: a new `agents` tab, or a split of its last pane.
+pub fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<String> {
     let tabs = c.call("tab.list", json!({"workspace_id": workspace}))?;
     let tab = (tabs["tabs"].as_array()).and_then(|t| t.iter().find(|t| t["label"] == "agents"));
     let Some(tab) = tab else {
@@ -285,13 +285,49 @@ pub fn report(verb: &str, msg: &str) -> Result<()> {
     Store::open(Path::new(&var("OVERSEER_STATE")?))?.report(id, verb, msg)
 }
 
-pub fn list() -> Result<()> {
-    let c = Client::from_env()?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&list_json(&c, &db_path()?)?)?
-    );
+/// Task table by default, the raw JSON with `json`.
+pub fn list(json: bool) -> Result<()> {
+    let rows = list_json(&Client::from_env()?, &db_path()?)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        print!("{}", table(&rows));
+    }
     Ok(())
+}
+
+/// Aligned columns: name, status, rule, profile (harness/model), validation, herdr.
+fn table(rows: &Value) -> String {
+    let cell = |v: &Value| v.as_str().unwrap_or("-").to_string();
+    let mut grid =
+        vec![["NAME", "STATUS", "RULE", "PROFILE", "VALIDATION", "HERDR"].map(String::from)];
+    for t in rows.as_array().into_iter().flatten() {
+        let p: Value =
+            serde_json::from_str(t["profile_json"].as_str().unwrap_or("{}")).unwrap_or_default();
+        let profile = match (p["harness"].as_str(), p["model"].as_str()) {
+            (Some(h), Some(m)) => format!("{h}/{m}"),
+            (Some(h), None) => h.to_string(),
+            _ => "-".into(),
+        };
+        grid.push([
+            cell(&t["name"]),
+            cell(&t["status"]),
+            cell(&t["rule"]),
+            profile,
+            cell(&t["validation"]),
+            cell(&t["herdr"]),
+        ]);
+    }
+    let widths: Vec<usize> = (0..6)
+        .map(|i| grid.iter().map(|r| r[i].len()).max().unwrap_or(0))
+        .collect();
+    let lines = grid.iter().map(|r| {
+        let cols: Vec<String> = (r.iter().zip(&widths))
+            .map(|(c, w)| format!("{c:w$}"))
+            .collect();
+        cols.join("  ").trim_end().to_string()
+    });
+    lines.map(|l| l + "\n").collect()
 }
 
 /// `OVERSEER_STATE`, else the db of the repo in the current directory.
@@ -406,4 +442,27 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
         bail!("{failed} target(s) did not resolve");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_shows_profile_and_blanks() {
+        let rows = json!([
+            {"name": "fix-auth", "status": "working", "rule": "2", "validation": "pending",
+             "profile_json": "{\"harness\":\"claude\",\"model\":\"opus\"}", "herdr": "idle"},
+            {"name": "b", "status": "gone", "rule": "default", "validation": null,
+             "profile_json": "{}", "herdr": null}
+        ]);
+        let t = table(&rows);
+        let l: Vec<&str> = t.lines().collect();
+        assert!(l[0].starts_with("NAME") && l[0].ends_with("HERDR"));
+        assert!(l[1].contains("claude/opus") && l[1].ends_with("idle"));
+        assert_eq!(
+            l[2].split_whitespace().collect::<Vec<_>>(),
+            ["b", "gone", "default", "-", "-", "-"]
+        );
+    }
 }
