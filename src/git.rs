@@ -24,7 +24,17 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn root(cwd: &Path) -> Result<PathBuf> {
-    Ok(git(cwd, &["rev-parse", "--show-toplevel"])?.into())
+    Ok(git(cwd, &["rev-parse", "--show-toplevel"])
+        .context("run overseer from inside a git repository")?
+        .into())
+}
+
+/// Where `worktree_add` puts `<name>`: (path, branch).
+pub fn worktree_path(root: &Path, name: &str) -> (PathBuf, String) {
+    (
+        root.join(".overseer/worktrees").join(name),
+        format!("ov/{name}"),
+    )
 }
 
 /// Add `<root>/.overseer/worktrees/<name>` on new branch `ov/<name>`; returns (path, branch).
@@ -45,8 +55,7 @@ pub fn worktree_add(root: &Path, name: &str) -> Result<(PathBuf, String)> {
         };
         writeln!(f, "{nl}/.overseer/")?;
     }
-    let path = root.join(".overseer/worktrees").join(name);
-    let branch = format!("ov/{name}");
+    let (path, branch) = worktree_path(root, name);
     git(
         root,
         &[
@@ -105,7 +114,7 @@ pub fn origin_default(root: &Path) -> Result<String> {
     (out.lines())
         .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
         .map(String::from)
-        .context("origin has no default branch")
+        .context("origin has no default branch: check that `origin` is reachable and has a HEAD")
 }
 
 /// True if `branch` is gone from origin or contained in origin's `default` (call after a fetch).

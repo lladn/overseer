@@ -30,7 +30,9 @@
  { "id": "r11", "label": "Round 11", "timestamp": "2026-11-28T01:30:00Z", "summary": "P5 AGENTS pane facts from live probe and loop design" },
  { "id": "r12", "label": "Round 12", "timestamp": "2026-11-28T02:30:00Z", "summary": "P6 validation facts from no-mistakes probe; G1 becomes git-only merge detection" },
  { "id": "r13", "label": "Round 13", "timestamp": "2026-11-28T03:30:00Z", "summary": "P6 live test: full worker, validator, shipped, merged loop; folder trust is per git root" },
- { "id": "r14", "label": "Round 14", "timestamp": "2026-11-28T05:00:00Z", "summary": "P7 design: edit config and rules in $EDITOR panes, mtime reload, manager reads rules fresh, [a] jumps to blocked; repo now on GitHub" }]
+ { "id": "r14", "label": "Round 14", "timestamp": "2026-11-28T05:00:00Z", "summary": "P7 design: edit config and rules in $EDITOR panes, mtime reload, manager reads rules fresh, [a] jumps to blocked; repo now on GitHub" },
+ { "id": "r16", "label": "Round 16", "timestamp": "2026-11-28T12:00:00Z", "summary": "Drop the TUI: herdr is the view, headless watcher in the agents tab, firstmate rules R1 to R5, P8 spike" },
+ { "id": "r17", "label": "Round 17", "timestamp": "2026-11-28T16:00:00Z", "summary": "P9 plan: queue at cap, herdr crash recovery, README, error messages, dead config cleanup" }]
 </script>
 </head>
 <body class="p-4 md:p-8">
@@ -233,13 +235,10 @@ $ overseer ctl ack 7</code></pre>
   <div class="overflow-x-auto"><table class="table">
     <thead><tr><th>Key</th><th>Default</th><th>Purpose</th></tr></thead>
     <tbody>
-      <tr><td><code>herdr.socket</code></td><td>$HERDR_SOCKET_PATH or ~/.config/herdr/herdr.sock</td><td>Where to connect</td></tr>
-      <tr><td><code>manager.harness / model / effort</code></td><td>claude / sonnet / high</td><td>The one agent you talk to</td></tr>
-      <tr><td><code>manager.system_prompt</code></td><td>built in</td><td>Tells the manager to use <code>overseer ctl</code> and shows it the rules</td></tr>
+      <tr><td><code>manager.harness / model / effort</code></td><td>claude / claude-sonnet-5-5 / high</td><td>The one agent you talk to</td></tr>
       <tr><td><code>dispatch.path</code></td><td>auto lookup</td><td>Override dispatch.json location</td></tr>
       <tr><td><code>limits.max_workers</code></td><td>4</td><td>Concurrency cap; extra tasks queue</td></tr>
-      <tr><td><code>limits.task_timeout_s</code></td><td>1800</td><td>Default wait timeout</td></tr>
-      <tr><td><code>ui.theme, ui.keys</code></td><td>dark, vim-ish</td><td>Look and keybindings</td></tr>
+      <tr><td><code>limits.task_timeout_s</code></td><td>1800</td><td>Seconds without a report before a stale wake</td></tr>
       <tr data-lavish-revision="r5"><td><code>cleanup.close_done_panes</code></td><td>true</td><td>Auto-purge finished workers (see L4)</td></tr>
     </tbody>
   </table></div>
@@ -683,13 +682,68 @@ herdr agent panel          &lt;- the live view of every agent</pre>
     <li>R3 gate: audit purge paths, add the git.rs check, test. Own PR.</li>
     <li>P8 spike: done, see above.</li>
     <li>P8 (built): headless <code>watcher::run</code>, TUI deleted, watcher pane in the agents tab (hidden <code>overseer watch</code>; <code>overseer</code> execs the manager in its own pane), <code>ctl list</code> table plus <code>--json</code>, R1 R2 R4 R5 prompt lines.</li>
-    <li>P9 polish: README, herdr crash recovery, queue at cap.</li>
+    <li>P8: merged (PR #3, <code>0201b12</code>).</li>
+    <li>P9 polish: see section 17.</li>
   </ol>
 
   <h3 class="text-lg font-semibold">Open</h3>
   <ul class="list-disc pl-5 space-y-1">
     <li>G2 (worker auto-approve) means workers rarely block on permissions, so most blocks are questions and needs-decision reports.</li>
     <li>P7 review leftover (validator keeps the old manager model after a config reload) is fixed (built in P8): <code>watcher::run</code> rebuilds <code>TickCfg</code>, including the validator launch, on every config reload.</li>
+  </ul>
+</section>
+
+<section class="space-y-4" data-lavish-revision="r17">
+  <h2 class="text-2xl font-semibold">17. P9 Polish plan</h2>
+  <p class="opacity-80">Base: <code>main</code> at <code>0201b12</code> (P0 to P8 merged). One branch <code>p9-polish</code>, one commit per item, one PR. Order is risk-first: the two behavior items, then docs, then cleanup.</p>
+
+  <div class="overflow-x-auto"><table class="table table-zebra">
+    <thead><tr><th>#</th><th>Item</th><th>Done when</th><th>Estimate</th></tr></thead>
+    <tbody>
+      <tr><td>A</td><td>Queue at cap</td><td>With <code>max_workers = 1</code>, a second spawn shows <code>queued</code> in <code>ctl list</code> and starts by itself when the first finishes</td><td>3 to 4 hours</td></tr>
+      <tr><td>B</td><td>herdr crash recovery (spike first)</td><td>Kill the herdr server mid-task, relaunch, run <code>overseer</code>: manager and watcher back, task <code>gone</code> with its worktree kept, manager woken</td><td>1 hour spike, then 2 to 3 hours</td></tr>
+      <tr><td>C</td><td>README plus SKILL.md fix</td><td>Every command in the README was run once and works as written</td><td>1.5 hours</td></tr>
+      <tr><td>D</td><td>Error message sweep</td><td>Every user-facing error names the fix</td><td>45 minutes</td></tr>
+      <tr><td>E</td><td>Dead config and plan cleanup</td><td><code>[ui]</code>, <code>herdr.socket</code>, <code>manager.system_prompt</code> gone; worker width checked</td><td>45 minutes</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 class="text-lg font-semibold">A. Queue at cap (locked)</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>A1: New status <code>queued</code>.</strong> <code>ctl spawn</code> validates exactly as today, then inserts the row as <code>queued</code> when the active count is at <code>max_workers</code> or any task is already queued (FIFO). The count and the insert run in one <code>BEGIN IMMEDIATE</code> transaction so two spawns cannot both pass the cap.</li>
+    <li><strong>A2: Split <code>spawn_task</code></strong> into admit (row, briefs, footer, all known at insert: branch is <code>ov/&lt;name&gt;</code>, worktree is <code>.overseer/worktrees/&lt;name&gt;</code>) and launch (<code>git worktree add</code>, pane, <code>start_agent</code>, report <code>working</code>). The launch inputs (herdr kind, args, workspace) go in a new <code>launch_json</code> column, added the same way as <code>validation</code>.</li>
+    <li><strong>A3: <code>active_count</code> excludes <code>queued</code>.</strong> Validators still count (V4).</li>
+    <li><strong>A4: The watcher drains the queue.</strong> After the reconcile loop in <code>tick</code>: while active is below <code>max_workers</code>, claim the oldest queued task (set <code>starting</code> in the same transaction), then launch it on a thread like <code>start_validator</code>, because <code>start_agent</code> waits up to 60s. A launch error reports <code>failed</code>, which wakes the manager. <code>TickCfg</code> gains <code>max_workers</code>, so a config reload applies it.</li>
+    <li><strong>A5: Output.</strong> A queued spawn prints <code>"status": "queued"</code> and <code>"pane": null</code>. One manager prompt line: a queued task starts by itself when a slot frees, never spawn it again.</li>
+    <li>Known effect: a queued worktree branches from <code>HEAD</code> at launch time, not spawn time. G3 holds: the queue drains only while the watcher runs.</li>
+  </ul>
+
+  <h3 class="text-lg font-semibold">B. herdr crash recovery</h3>
+  <p class="opacity-80">herdr has a persistent server with clients that attach to it. Closing a client leaves every pane alive. Stopping or killing the server ends every pane process, including the manager and the watcher. The spike checks the open questions below before any code is written.</p>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>B0: Spike (scratch workspace and repo).</strong> (1) Client closed: do the manager, watcher and worker survive, and does re-attaching show them? (2) <code>herdr server stop</code> and <code>kill -9</code> of the server: after relaunch, are workspaces, tabs and panes restored, and are agent processes alive or dead? (3) Are pane ids reused after a server restart, so that a stored id could match a new, unrelated pane? (4) <code>herdr update --handoff</code>: do pane ids and agents survive? Findings go in a "P9 spike" list under this section.</li>
+    <li><strong>B1: Stuck <code>starting</code>.</strong> <code>tick</code> skips <code>starting</code> forever. A crash during spawn leaves the task stuck. Fix: a <code>starting</code> task older than the ready timeout plus a grace period whose pane has no agent becomes <code>gone</code>, like the validator grace.</li>
+    <li><strong>B2: The gone wake says what was kept.</strong> The message includes the worktree path and branch, so the new manager can act on it. R3 already keeps the worktree.</li>
+    <li><strong>B3: Pane id reuse guard, only if B0 shows reuse.</strong> At watcher start, compare a herdr server identity, picked from the spike, against one stored in <code>meta</code>. On a mismatch, mark every live task <code>gone</code> and clear its pane before the first tick, and treat <code>manager_pane_id</code> as dead.</li>
+    <li><strong>P9 spike (herdr 0.9.5, isolated <code>--session p9spike</code>).</strong>
+      <ul class="list-disc pl-5">
+        <li>(1) Client closed: workspaces, panes and their processes survive; re-attach shows them.</li>
+        <li>(2) <code>server stop</code> and <code>kill -9</code> behave the same: every pane process dies, and on relaunch the workspace and pane layout is restored with the same pane ids, each pane a fresh shell with no agent.</li>
+        <li>(3) Pane ids ARE reused after a restart, but each restored pane gets a new <code>terminal_id</code>. <code>ping</code> carries no server identity.</li>
+        <li>(4) <code>update --handoff</code>: untested, user to run. It cannot be isolated from the default server.</li>
+        <li>Unverified until the user's real restart: <code>[session] resume_agents_on_restore</code> defaults to true, so herdr may relaunch the manager and workers in their old pane ids. Then tasks do NOT go <code>gone</code> and the old agents come back. Two outcomes: agents resumed (tasks carry on), or a fresh shell with no agent (task <code>gone</code>, worktree kept). The spike only saw the second, with plain shells.</li>
+        <li>B3 decision: not built. Every use of a stored pane id (manager push, task validation, <code>start</code>'s known manager) goes through <code>agent.get</code> or the agents list, so a restored shell with no agent already reads as dead. A collision needs an unrelated agent started at the same id before the first tick.</li>
+      </ul></li>
+    <li><strong>B4: herdr unreachable is logged once</strong> until it comes back, then one "herdr back" line, instead of one line every 30s.</li>
+    <li><strong>B5: Manager restart.</strong> One prompt line in <code>manager.md</code>: at start, run <code>ctl list</code> and <code>ctl wakes</code> before anything else. <code>reset_unacked_pushes</code> already re-pushes unacked wakes.</li>
+    <li>Out of scope: resuming the old manager's claude session, and relaunching a gone worker in its old worktree. The manager decides what to do with gone tasks.</li>
+  </ul>
+
+  <h3 class="text-lg font-semibold">C, D, E</h3>
+  <ul class="list-disc pl-5 space-y-1">
+    <li><strong>C: README.md</strong> covers what overseer is, the layout, requirements (herdr protocol 22, tested on 0.9.5; claude CLI; git; Rust 1.98 to build; optional no-mistakes), install (<code>cargo install --path .</code>, copy <code>skill/overseer</code> to <code>~/.claude/skills/</code>), both entry points, the flow, every <code>ctl</code> command, <code>config.toml</code> with defaults, <code>dispatch.json</code>, R1 to R5, the state dir, recovery from B, and known limits (G2 a worktree is not a sandbox, G3, squash merge keeps the worktree). <code>skill/overseer/SKILL.md</code> still says the overseer pane opens below the session; it now opens in the agents tab.</li>
+    <li><strong>D: Errors.</strong> Go through every <code>bail!</code> and <code>context</code> a user can see. Reword only the ones that do not name the fix, such as <code>start herdr first</code>.</li>
+    <li><strong>E: Cleanup.</strong> Remove <code>[ui]</code>, <code>herdr.socket</code> and <code>manager.system_prompt</code>: nothing reads them. This is a known break for a config that sets them, which is accepted for v0.1; the user's own config sets none of them. Update the section 5 settings table. Worker width: each split halves the last pane. If the herdr API schema (<code>herdr api schema</code>) has an even-layout or split-ratio option, use it; if not, record that and change nothing. <strong>Result (built):</strong> herdr has <code>layout.export</code> and <code>layout.set_split_ratio</code> (the ratio is the first child's share, the path is one bool per level, true is the second child). After each split, <code>open_pane</code> sets every ratio on the right spine to leaves(first)/leaves(node), so all worker panes are equal width. A failed rebalance only warns.</li>
   </ul>
 </section>
 

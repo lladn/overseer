@@ -5,12 +5,13 @@ use crate::herdr::Client;
 use crate::store::{NewTask, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FOOTER: &str = include_str!("prompts/worker_footer.md");
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const VERBS: &[&str] = &[
     "working",
     "paused",
@@ -59,7 +60,9 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
     }
     let target = match a.rule.as_str() {
         "default" => Target::Default,
-        n => Target::Rule(n.parse().with_context(|| format!("bad --rule {n:?}"))?),
+        n => Target::Rule(n.parse().with_context(|| {
+            format!("bad --rule {n:?}: use a rule number or \"default\" (see `ctl dispatch`)")
+        })?),
     };
     let r = d.resolve(target, harness::installed)?;
     for w in &r.launch.warnings {
@@ -84,7 +87,7 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
     println!(
         "{}",
         json!({
-            "task": format!("t_{}", t.id), "name": t.name, "profile": profile,
+            "task": format!("t_{}", t.id), "name": t.name, "status": t.status, "profile": profile,
             "branch": t.branch, "worktree": t.worktree, "pane": t.pane_id,
             "validation": t.validation,
         })
@@ -108,7 +111,10 @@ fn check_brief(text: &str) -> Result<()> {
     .map(|(a, _)| *a)
     .collect();
     if !missing.is_empty() {
-        bail!("brief is missing heading(s): {}", missing.join(", "));
+        bail!(
+            "brief is missing heading(s): {}; add each as a markdown heading such as `## Done when`",
+            missing.join(", ")
+        );
     }
     Ok(())
 }
@@ -137,9 +143,6 @@ pub fn spawn_task(
         .with_context(|| format!("reading {}", req.brief.display()))?;
     check_brief(&brief)?;
     let mut store = Store::open(db)?;
-    if store.active_count()? >= max_workers {
-        bail!("at max_workers ({max_workers}); queueing lands in a later phase");
-    }
     let mut validation = None;
     if req.shape == "ship" && req.validate {
         if git::has_remote(repo, "no-mistakes") {
@@ -150,17 +153,26 @@ pub fn spawn_task(
             );
         }
     }
-    let (worktree, branch) = git::worktree_add(repo, &req.name)?;
+    let (worktree, branch) = git::worktree_path(repo, &req.name);
     let wt = worktree.to_string_lossy();
-    let id = store.insert_task(&NewTask {
-        name: &req.name,
-        shape: &req.shape,
-        rule: &req.rule,
-        profile_json: &req.profile_json,
-        branch: &branch,
-        worktree: &wt,
-        validation,
-    })?;
+    let launch = Launch {
+        kind: req.kind.clone(),
+        args: req.args.clone(),
+        workspace: workspace.into(),
+    };
+    let (id, queued) = store.admit(
+        &NewTask {
+            name: &req.name,
+            shape: &req.shape,
+            rule: &req.rule,
+            profile_json: &req.profile_json,
+            branch: &branch,
+            worktree: &wt,
+            validation,
+        },
+        &serde_json::to_string(&launch)?,
+        max_workers,
+    )?;
     let task = format!("t_{id}");
     let state = db.parent().context("db has no parent dir")?;
     let reports = state.join("reports");
@@ -187,25 +199,57 @@ pub fn spawn_task(
         &brief,
     )?;
     store.set_brief(id, &brief_path)?;
-
-    let text = format!(
-        "Your overseer brief is at {}. Read it fully and follow it.",
-        brief_path.display()
-    );
-    let start = Start {
-        workspace,
-        cwd: &wt,
-        env: &json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task}),
-        name: &req.name,
-        kind: &req.kind,
-        args: &req.args,
-        text: &text,
-    };
-    start_agent(c, &mut store, id, &start)?;
-    store.report(id, "working", "spawned")?;
+    if !queued {
+        launch_task(c, db, repo, id)?;
+    }
     (store.tasks()?.into_iter())
         .find(|t| t.id == id)
         .context("task vanished")
+}
+
+/// What `launch_task` needs beyond the task row.
+#[derive(Serialize, Deserialize)]
+struct Launch {
+    kind: String,
+    args: Vec<String>,
+    workspace: String,
+}
+
+/// Create the worktree, start the agent and report `working`. A `starting` task that fails
+/// is reported `failed`, which wakes the manager. Blocks up to `READY_TIMEOUT`.
+pub fn launch_task(c: &Client, db: &Path, repo: &Path, id: i64) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let r = launch(c, &mut store, db, repo, id);
+    if let Err(e) = &r
+        && (store.tasks()?.iter()).any(|t| t.id == id && t.status == "starting")
+    {
+        store.report(id, "failed", &format!("launch failed: {e:#}"))?;
+    }
+    r
+}
+
+fn launch(c: &Client, store: &mut Store, db: &Path, repo: &Path, id: i64) -> Result<()> {
+    let t = (store.tasks()?.into_iter())
+        .find(|t| t.id == id)
+        .context("task vanished")?;
+    let l: Launch = serde_json::from_str(t.launch_json.as_deref().context("no launch data")?)?;
+    git::worktree_add(repo, &t.name)?;
+    let task = format!("t_{id}");
+    let text = format!(
+        "Your overseer brief is at {}. Read it fully and follow it.",
+        t.brief_path.context("task has no brief")?
+    );
+    let start = Start {
+        workspace: &l.workspace,
+        cwd: &t.worktree,
+        env: &json!({"OVERSEER_STATE": db, "OVERSEER_TASK": task}),
+        name: &t.name,
+        kind: &l.kind,
+        args: &l.args,
+        text: &text,
+    };
+    start_agent(c, store, id, &start)?;
+    store.report(id, "working", "spawned")
 }
 
 /// An agent to start in a fresh pane of the `agents` tab, then prompt.
@@ -267,7 +311,41 @@ pub fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<
         "pane.split",
         json!({"target_pane_id": last["pane_id"], "direction": "right", "cwd": cwd, "env": env, "focus": false}),
     )?;
+    // a failed rebalance only leaves the panes uneven
+    if let Err(e) = even_widths(c, &tab["tab_id"]) {
+        eprintln!("warn: could not even out the agents tab: {e:#}");
+    }
     pane_id(&r["pane"])
+}
+
+/// Each split of the last pane halves it; set every ratio on the right spine so the panes end up equal.
+fn even_widths(c: &Client, tab_id: &Value) -> Result<()> {
+    let layout = c.call("layout.export", json!({"tab_id": tab_id}))?;
+    for (i, ratio) in spine_ratios(&layout["layout"]["root"])
+        .into_iter()
+        .enumerate()
+    {
+        let params = json!({"tab_id": tab_id, "path": vec![true; i], "ratio": ratio});
+        c.call("layout.set_split_ratio", params)?;
+    }
+    Ok(())
+}
+
+/// For each right split down the spine, the share of its width its first child should get.
+fn spine_ratios(root: &Value) -> Vec<f64> {
+    fn leaves(n: &Value) -> f64 {
+        if n["type"] == "split" {
+            leaves(&n["first"]) + leaves(&n["second"])
+        } else {
+            1.0
+        }
+    }
+    let (mut out, mut n) = (Vec::new(), root);
+    while n["type"] == "split" && n["direction"] == "right" {
+        out.push(leaves(&n["first"]) / leaves(n));
+        n = &n["second"];
+    }
+    out
 }
 
 fn pane_id(v: &Value) -> Result<String> {
@@ -280,7 +358,11 @@ pub fn report(verb: &str, msg: &str) -> Result<()> {
     if !VERBS.contains(&verb) {
         bail!("bad verb {verb:?}: use one of {}", VERBS.join(", "));
     }
-    let var = |k| std::env::var(k).with_context(|| format!("{k} is not set"));
+    let var = |k| {
+        std::env::var(k).with_context(|| {
+            format!("{k} is not set: run this from a worker pane that overseer started")
+        })
+    };
     let id = store::parse_task_id(&var("OVERSEER_TASK")?)?;
     Store::open(Path::new(&var("OVERSEER_STATE")?))?.report(id, verb, msg)
 }
@@ -350,7 +432,8 @@ pub fn ack(seqs: &[String]) -> Result<()> {
     let seqs = (seqs.iter())
         .map(|s| {
             let n = s.strip_prefix('#').unwrap_or(s);
-            n.parse().with_context(|| format!("bad seq {s:?}"))
+            n.parse()
+                .with_context(|| format!("bad seq {s:?}: use the numbers from `ctl wakes`"))
         })
         .collect::<Result<Vec<i64>>>()?;
     let n = Store::open(&db_path()?)?.ack(&seqs)?;
@@ -365,7 +448,7 @@ pub fn read(task: &str, lines: u32) -> Result<()> {
     let store = Store::open(&db)?;
     let t = (store.tasks()?.into_iter())
         .find(|t| t.id == id)
-        .with_context(|| format!("no such task {task}"))?;
+        .with_context(|| format!("no such task {task}: run `ctl list` for the names"))?;
     // purged or gone: the pane is closed, so show what the worker reported instead
     let Some(pane) = t.pane_id else {
         for (verb, msg) in store.reports(id)? {
@@ -447,6 +530,14 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spine_ratios_equalize_a_chain() {
+        let pane = |id| json!({"type": "pane", "pane_id": id});
+        let split = |a, b| json!({"type": "split", "direction": "right", "ratio": 0.5, "first": a, "second": b});
+        let root = split(pane("1"), split(pane("2"), split(pane("3"), pane("4"))));
+        assert_eq!(spine_ratios(&root), [0.25, 1.0 / 3.0, 0.5]);
+    }
 
     #[test]
     fn table_shows_profile_and_blanks() {

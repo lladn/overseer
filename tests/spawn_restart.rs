@@ -5,6 +5,7 @@ use fake_herdr::Fake;
 use overseer::ctl::{SpawnReq, list_json, spawn_task};
 use overseer::herdr::Client;
 use overseer::store::Store;
+use overseer::watcher::{TickCfg, tick};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -138,13 +139,42 @@ fn brief_missing_delivery_refused() {
 }
 
 #[test]
-fn max_workers_refused() {
+fn spawn_at_cap_queues_and_a_free_slot_launches_it() {
     let e = env("max");
     let f = Fake::start(&e.dir, false, &[]);
     spawn(&e, &f, "alpha", 1).unwrap();
-    let err = spawn(&e, &f, "beta", 1).unwrap_err().to_string();
-    assert!(err.contains("max_workers"), "{err}");
+    let t = spawn(&e, &f, "beta", 1).unwrap();
+    assert_eq!((t.status.as_str(), t.pane_id), ("queued", None));
     assert!(!e.repo.join(".overseer/worktrees/beta").exists());
+    assert_eq!(f.calls("agent.start").len(), 1);
+    let mut s = Store::open(&e.db).unwrap();
+    assert_eq!(s.active_count().unwrap(), 1);
+    let cfg = TickCfg {
+        exe: "ov".into(),
+        repo: e.repo.clone(),
+        db: e.db.clone(),
+        stale_after_s: u64::MAX / 2,
+        max_workers: 1,
+        close_done_panes: true,
+        validator_kind: "claude".into(),
+        validator_args: vec![],
+    };
+    let c = Client::new(&f.sock);
+    // no free slot: the queued task stays queued
+    tick(&c, &mut s, &cfg, 4_000_000_000).unwrap();
+    assert_eq!(f.calls("agent.start").len(), 1);
+    s.report(1, "done", "ok").unwrap();
+    tick(&c, &mut s, &cfg, 4_000_000_000).unwrap();
+    // the launch runs on a thread
+    for _ in 0..100 {
+        if s.tasks().unwrap()[1].status == "working" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(s.tasks().unwrap()[1].status, "working");
+    assert!(e.repo.join(".overseer/worktrees/beta").is_dir());
+    assert_eq!(f.calls("agent.start").len(), 2);
 }
 
 #[test]

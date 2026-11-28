@@ -15,6 +15,7 @@ fn cfg(d: &Path, close_done_panes: bool) -> TickCfg {
         repo: d.to_path_buf(),
         db: d.join("s.db"),
         stale_after_s: FRESH,
+        max_workers: 4,
         close_done_panes,
         validator_kind: "claude".into(),
         validator_args: vec!["--model".into(), "m".into()],
@@ -59,6 +60,23 @@ fn missing_agent_becomes_gone_once() {
     assert_eq!(s.wakes(true).unwrap().len(), 1);
     assert!(tick(&c, &mut s, &cfg(&d, true), NOW).unwrap().is_empty());
     assert_eq!(s.wakes(true).unwrap().len(), 1);
+}
+
+#[test]
+fn stuck_starting_task_becomes_gone_with_its_paths() {
+    let d = dir("stuck");
+    let f = Fake::start(&d, true, &[]);
+    let c = Client::new(&f.sock);
+    let mut s = store(&d);
+    s.report(1, "starting", "x").unwrap();
+    // still inside the launch window: left alone
+    let t0 = s.tasks().unwrap()[0].updated_at;
+    tick(&c, &mut s, &cfg(&d, true), t0 + 10).unwrap();
+    assert_eq!(s.tasks().unwrap()[0].status, "starting");
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(s.tasks().unwrap()[0].status, "gone");
+    let msg = s.wakes(true).unwrap()[0].msg.clone();
+    assert!(msg.contains("/x") && msg.contains("ov/a"), "{msg}");
 }
 
 #[test]

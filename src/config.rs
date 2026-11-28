@@ -7,19 +7,11 @@ use std::path::PathBuf;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub herdr: Herdr,
     pub manager: Manager,
     pub dispatch: DispatchCfg,
     pub limits: Limits,
-    pub ui: Ui,
     pub cleanup: Cleanup,
     pub validation: Validation,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Herdr {
-    pub socket: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,7 +20,6 @@ pub struct Manager {
     pub harness: String,
     pub model: String,
     pub effort: String,
-    pub system_prompt: Option<String>,
 }
 
 impl Default for Manager {
@@ -37,7 +28,6 @@ impl Default for Manager {
             harness: "claude".into(),
             model: "claude-sonnet-5-5".into(),
             effort: "high".into(),
-            system_prompt: None,
         }
     }
 }
@@ -60,22 +50,6 @@ impl Default for Limits {
         Self {
             max_workers: 4,
             task_timeout_s: 1800,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Ui {
-    pub theme: String,
-    pub keys: String,
-}
-
-impl Default for Ui {
-    fn default() -> Self {
-        Self {
-            theme: "dark".into(),
-            keys: "vim".into(),
         }
     }
 }
