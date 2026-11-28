@@ -64,7 +64,8 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
                     if t.shape == "scout"
                         && let Err(e) = git::worktree_remove(&cfg.repo, &t.worktree, &t.branch)
                     {
-                        log.push(format!("{}: worktree remove failed: {e:#}", t.name));
+                        log.push(format!("{}: worktree kept: {e:#}", t.name));
+                        store.wake_once(t.id, "unlanded", &format!("{e:#}"))?;
                     }
                     if t.status == "done" && t.validation.as_deref() == Some("pending") {
                         store.set_validation(t.id, "started")?;
@@ -186,7 +187,10 @@ pub fn poll_merges(repo: &Path, db: &Path) -> Result<Vec<String>> {
                 store.report(t.id, "merged", &msg)?;
                 log.push(format!("{}: merged, worktree removed", t.name));
             }
-            Err(e) => log.push(format!("{}: worktree remove failed: {e:#}", t.name)),
+            Err(e) => {
+                log.push(format!("{}: worktree kept: {e:#}", t.name));
+                store.wake_once(t.id, "unlanded", &format!("{e:#}"))?;
+            }
         }
     }
     Ok(log)

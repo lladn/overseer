@@ -13,7 +13,8 @@ fn run(cwd: &Path, args: &[&str]) {
     assert!(s.success(), "git {args:?}");
 }
 
-/// Repo with a bare origin and shipped tasks a (merged), b (unmerged), c (remote branch deleted).
+/// Repo with a bare origin and shipped tasks a (merged), b (unmerged),
+/// c (remote branch deleted unmerged), d (merged, uncommitted file left behind).
 fn setup() -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("overseer-merge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -32,7 +33,7 @@ fn setup() -> (PathBuf, PathBuf) {
     let repo = repo.canonicalize().unwrap();
     let db = dir.join("state/state.db");
     let mut s = Store::open(&db).unwrap();
-    for name in ["a", "b", "c"] {
+    for name in ["a", "b", "c", "d"] {
         let (wt, branch) = git::worktree_add(&repo, name).unwrap();
         run(&wt, &["commit", "-q", "--allow-empty", "-m", name]);
         run(&wt, &["push", "-q", "origin", &branch]);
@@ -49,25 +50,45 @@ fn setup() -> (PathBuf, PathBuf) {
             .unwrap();
         s.report(id, "shipped", "pushed").unwrap();
     }
-    // a lands on main; c is deleted on origin
-    run(&repo, &["merge", "-q", "ov/a"]);
+    // a and d land on main; c is deleted on origin without landing
+    run(&repo, &["merge", "-q", "ov/a", "ov/d"]);
     run(&repo, &["push", "-q", "origin", "main"]);
     run(&repo, &["push", "-q", "origin", "--delete", "ov/c"]);
+    std::fs::write(repo.join(".overseer/worktrees/d/notes.txt"), "wip").unwrap();
     (repo, db)
 }
 
 #[test]
-fn merged_and_deleted_branches_are_cleaned_up() {
+fn merged_branches_are_cleaned_up_and_unlanded_work_is_kept() {
     let (repo, db) = setup();
     let log = watcher::poll_merges(&repo, &db).unwrap();
-    assert_eq!(log.len(), 2, "{log:?}");
-    let status: Vec<_> = (Store::open(&db).unwrap().tasks().unwrap().into_iter())
-        .map(|t| t.status)
-        .collect();
-    assert_eq!(status, ["merged", "shipped", "merged"]);
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("c: worktree kept: unlanded work: 1 commit"))
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("d: worktree kept: unlanded work: uncommitted"))
+    );
+    let s = Store::open(&db).unwrap();
+    let status: Vec<_> = (s.tasks().unwrap().into_iter()).map(|t| t.status).collect();
+    assert_eq!(status, ["merged", "shipped", "shipped", "shipped"]);
     assert!(!repo.join(".overseer/worktrees/a").exists());
-    assert!(repo.join(".overseer/worktrees/b").exists());
-    assert!(!repo.join(".overseer/worktrees/c").exists());
-    // nothing left to do for the merged ones
-    assert!(watcher::poll_merges(&repo, &db).unwrap().is_empty());
+    for kept in ["b", "c", "d"] {
+        assert!(
+            repo.join(".overseer/worktrees").join(kept).exists(),
+            "{kept}"
+        );
+    }
+    // each refusal wakes the manager once, not on every poll
+    let unlanded = |s: &Store| -> Vec<String> {
+        (s.wakes(false).unwrap().into_iter())
+            .filter(|w| w.reason == "unlanded")
+            .map(|w| w.task)
+            .collect()
+    };
+    assert_eq!(unlanded(&s), ["c", "d"]);
+    watcher::poll_merges(&repo, &db).unwrap();
+    assert_eq!(unlanded(&s), ["c", "d"]);
 }
