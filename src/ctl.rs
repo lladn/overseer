@@ -1,7 +1,7 @@
 //! `overseer ctl` subcommands.
 
 use crate::dispatch::{self, Target};
-use crate::herdr::Client;
+use crate::herdr::{Client, has_code};
 use crate::store::{NewTask, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const FOOTER: &str = include_str!("prompts/worker_footer.md");
 pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a fresh pane's shell may take to run its startup files before `agent.start` is accepted.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(30);
 const VERBS: &[&str] = &[
     "working",
     "paused",
@@ -264,14 +266,22 @@ pub struct Start<'a> {
 }
 
 /// Open the pane, record it on the task, start the agent, wait until ready, prompt it.
-/// A harness that never gets ready marks the task blocked and keeps its pane.
+/// If the agent cannot be started the pane is closed again. A harness that never gets
+/// ready marks the task blocked and keeps its pane.
 pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<()> {
     let pane = open_pane(c, s.workspace, s.cwd, s.env)?;
-    store.set_pane(id, s.workspace, &pane)?;
-    c.call(
-        "agent.start",
-        json!({"pane_id": pane, "name": s.name, "kind": s.kind, "args": s.args}),
-    )?;
+    let started = store.set_pane(id, s.workspace, &pane).and_then(|()| {
+        let params = json!({"pane_id": pane, "name": s.name, "kind": s.kind, "args": s.args});
+        let call = || c.call("agent.start", params.clone());
+        retry_busy(SHELL_TIMEOUT, Duration::from_millis(200), call)
+    });
+    if let Err(e) = started {
+        if let Err(ce) = c.call("pane.close", json!({"pane_id": pane})) {
+            eprintln!("warn: could not close pane {pane}: {ce:#}");
+        }
+        store.clear_pane(id)?;
+        return Err(e);
+    }
     let start = Instant::now();
     loop {
         let a = c.call("agent.get", json!({"target": pane}))?;
@@ -290,6 +300,31 @@ pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<
     }
     c.call("agent.prompt", json!({"target": pane, "text": s.text}))?;
     Ok(())
+}
+
+/// herdr answers `agent_pane_busy` until the new pane's shell has finished its startup files
+/// (its foreground is then more than the bare shell). `agent.start` is herdr's own check, so
+/// retrying it is race-free where polling `pane.process_info` first would not be.
+fn retry_busy(
+    timeout: Duration,
+    step: Duration,
+    mut f: impl FnMut() -> Result<Value>,
+) -> Result<Value> {
+    let start = Instant::now();
+    loop {
+        match f() {
+            Err(e) if has_code(&e, "agent_pane_busy") => {
+                if start.elapsed() >= timeout {
+                    return Err(e.context(format!(
+                        "the pane's shell was not ready after {}s; is a shell startup file hanging?",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(step);
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Pane for a new agents-tab process: a new `agents` tab, or a split of its last pane.
@@ -530,6 +565,45 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::herdr::ApiError;
+
+    fn api_err(code: &str) -> anyhow::Error {
+        ApiError {
+            method: "agent.start".into(),
+            code: code.into(),
+            message: "m".into(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn busy_pane_is_retried_until_the_shell_is_ready() {
+        let mut calls = 0;
+        let r = retry_busy(Duration::from_secs(5), Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(api_err("agent_pane_busy"))
+            } else {
+                Ok(json!({}))
+            }
+        });
+        assert!(r.is_ok() && calls == 3);
+    }
+
+    #[test]
+    fn busy_gives_up_at_the_timeout_and_other_errors_do_not_retry() {
+        let mut calls = 0;
+        let r = retry_busy(Duration::ZERO, Duration::ZERO, || {
+            calls += 1;
+            Err(api_err("agent_pane_busy"))
+        });
+        assert!(r.is_err() && calls == 1);
+        let r = retry_busy(Duration::from_secs(5), Duration::ZERO, || {
+            calls += 1;
+            Err(api_err("agent_name_taken"))
+        });
+        assert!(r.is_err() && calls == 2);
+    }
 
     #[test]
     fn spine_ratios_equalize_a_chain() {
