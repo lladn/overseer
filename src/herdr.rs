@@ -115,15 +115,37 @@ impl Client {
     }
 }
 
+/// An error reply from herdr; `code` is its machine-readable error code.
+#[derive(Debug)]
+pub struct ApiError {
+    pub method: String,
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "herdr {}: {}: {}", self.method, self.code, self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+/// True if `e` is a herdr error reply with this code.
+pub fn has_code(e: &anyhow::Error, code: &str) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|a| a.code == code)
+}
+
 fn parse_reply(method: &str, line: &str) -> Result<Value> {
     let mut v: Value = serde_json::from_str(line)
         .with_context(|| format!("herdr {method}: bad reply: {}", line.trim()))?;
     if let Some(e) = v.get("error") {
-        bail!(
-            "herdr {method}: {}: {}",
-            e["code"].as_str().unwrap_or("?"),
-            e["message"].as_str().unwrap_or("?")
-        );
+        return Err(ApiError {
+            method: method.into(),
+            code: e["code"].as_str().unwrap_or("?").into(),
+            message: e["message"].as_str().unwrap_or("?").into(),
+        }
+        .into());
     }
     Ok(v["result"].take())
 }
@@ -207,6 +229,7 @@ mod tests {
         );
         let err = c.call("x", json!({})).unwrap_err();
         assert!(err.to_string().contains("invalid_request"), "{err}");
+        assert!(has_code(&err, "invalid_request") && !has_code(&err, "other"));
         h.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
