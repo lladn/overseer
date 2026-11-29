@@ -521,10 +521,7 @@ mod tests {
         cfg.manager.model = "other-model".into();
         cfg.limits.task_timeout_s = 7;
         let new = TickCfg::new(&cfg, Path::new("/r"), Path::new("/d")).unwrap();
-        assert!(
-            old.validator_args
-                .contains(&"claude-sonnet-5-5".to_string())
-        );
+        assert!(old.validator_args.contains(&"claude-opus-5-5".to_string()));
         assert!(new.validator_args.contains(&"other-model".to_string()));
         assert_eq!(new.stale_after_s, 7);
     }
