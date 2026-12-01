@@ -37,17 +37,22 @@ pub struct TickCfg {
 }
 
 impl TickCfg {
-    /// Tick settings for `cfg`; the validator runs on the manager's profile.
-    pub fn new(cfg: &config::Config, repo: &Path, db: &Path) -> Result<Self> {
+    /// Tick settings for `cfg`; the validator runs on `profile` (dispatch.json), else the manager's.
+    pub fn new(
+        cfg: &config::Config,
+        repo: &Path,
+        db: &Path,
+        profile: Option<Profile>,
+    ) -> Result<Self> {
         let m = &cfg.manager;
-        let validator = harness::launch(&Profile {
+        let validator = harness::launch(&profile.unwrap_or_else(|| Profile {
             harness: m.harness.clone(),
             model: Some(m.model.clone()),
             effort: Some(m.effort.clone()),
             provider: None,
             auth: None,
             api_key_helper: None,
-        })?;
+        }))?;
         Ok(Self {
             exe: std::env::current_exe()?.to_string_lossy().into_owned(),
             repo: repo.to_path_buf(),
@@ -337,6 +342,14 @@ fn dispatch_report(path: &Path) -> Vec<String> {
     lines
 }
 
+/// Tick settings with the validator profile read from the dispatch file at `path`.
+fn tick_cfg(cfg: &config::Config, repo: &Path, db: &Path, path: &Path) -> Result<TickCfg> {
+    let profile = dispatch::load(path)
+        .ok()
+        .and_then(|(d, _)| d.validator?.into_iter().next());
+    TickCfg::new(cfg, repo, db, profile)
+}
+
 /// The dispatch file to watch: the one `find` picks, else the global location.
 fn dispatch_path(cfg: &config::Config) -> PathBuf {
     let p = dispatch::find(cfg)
@@ -373,7 +386,7 @@ fn watch_events(events: Events, id: u64, tx: Sender<Msg>) {
 pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<()> {
     let mut store = Store::open(db)?;
     store.reset_unacked_pushes()?;
-    let mut tc = TickCfg::new(cfg, repo, db)?;
+    let mut tc = tick_cfg(cfg, repo, db, &dispatch_path(cfg))?;
     let mut merge_poll = Duration::from_secs(cfg.cleanup.merge_poll_s);
     let mut config_watch = Watch::new(config::path().unwrap_or_default());
     let mut dispatch_watch = Watch::new(dispatch_path(cfg));
@@ -404,29 +417,33 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
         }
-        let mut reloaded = false;
         if config_watch.changed() {
-            match config::load().and_then(|new| Ok((TickCfg::new(&new, repo, db)?, new))) {
+            match config::load()
+                .and_then(|new| Ok((tick_cfg(&new, repo, db, &dispatch_path(&new))?, new)))
+            {
                 Ok((new_tc, new)) => {
                     tc = new_tc;
                     merge_poll = Duration::from_secs(new.cleanup.merge_poll_s);
                     say(&store, ["config reloaded".to_string()]);
                     live_cfg = Some(new);
-                    reloaded = true;
                 }
                 Err(e) => say(&store, [format!("config error: {e:#}")]),
             }
         }
-        // dispatch.path may have moved, or a missing file may now exist elsewhere
-        if reloaded || !dispatch_watch.path.is_file() {
-            let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
-            if p != dispatch_watch.path {
-                dispatch_watch = Watch::new(p);
-                say(&store, dispatch_report(&dispatch_watch.path));
-            }
+        // dispatch.path may have moved, a missing file may now exist elsewhere,
+        // or a new ./dispatch.json may now shadow the global one
+        let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
+        let moved = p != dispatch_watch.path;
+        if moved {
+            dispatch_watch = Watch::new(p);
         }
-        if dispatch_watch.changed() {
+        if dispatch_watch.changed() || moved {
             say(&store, dispatch_report(&dispatch_watch.path));
+            let cur = live_cfg.as_ref().unwrap_or(cfg);
+            match tick_cfg(cur, repo, db, &dispatch_watch.path) {
+                Ok(new_tc) => tc = new_tc,
+                Err(e) => say(&store, [format!("validator profile error: {e:#}")]),
+            }
         }
         if last_poll.is_none_or(|t| t.elapsed() >= merge_poll)
             && !polling.swap(true, Ordering::Relaxed)
@@ -559,15 +576,30 @@ mod tests {
     #[test]
     fn reload_rederives_validator_launch() {
         let mut cfg = config::Config::default();
-        let old = TickCfg::new(&cfg, Path::new("/r"), Path::new("/d")).unwrap();
+        let new = |cfg: &config::Config, p| TickCfg::new(cfg, Path::new("/r"), Path::new("/d"), p);
+        let old = new(&cfg, None).unwrap();
         cfg.manager.model = "other-model".into();
         cfg.limits.task_timeout_s = 7;
-        let new = TickCfg::new(&cfg, Path::new("/r"), Path::new("/d")).unwrap();
+        let dispatch = Profile {
+            harness: "claude".into(),
+            model: Some("dispatch-model".into()),
+            effort: Some("medium".into()),
+            provider: None,
+            auth: None,
+            api_key_helper: None,
+        };
+        let from_dispatch = new(&cfg, Some(dispatch)).unwrap();
+        let new = new(&cfg, None).unwrap();
         assert!(
             old.validator_args
                 .contains(&"claude-sonnet-5-5".to_string())
         );
         assert!(new.validator_args.contains(&"other-model".to_string()));
         assert_eq!(new.stale_after_s, 7);
+        assert!(
+            from_dispatch
+                .validator_args
+                .contains(&"dispatch-model".to_string())
+        );
     }
 }
