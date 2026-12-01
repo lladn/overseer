@@ -131,8 +131,9 @@ watcher.log  what the watcher did
 
 ## Recovery
 
-Stopping or crashing the herdr server ends every pane process, including the manager and the watcher. After restarting herdr, run `overseer` again in the repo:
+Stopping or crashing the herdr server ends every pane process, including the manager. The watcher runs in the background, so it may or may not outlive herdr; it exits by itself once the manager agent is gone and logs `manager gone, watcher exiting` to `watcher.log`. After restarting herdr, run `overseer` again in the repo:
 
+- if it says overseer already runs, wait for the watcher to exit (check `watcher.log`), then run `overseer` again
 - the manager and the watcher come back
 - herdr restores the panes with their old ids. If it resumes the agents (`resume_agents_on_restore`, on by default), the old manager and workers come back and their tasks carry on. If a pane comes back as a fresh shell, its task becomes `gone`; its worktree and branch stay on disk. Which one you get is unverified until a real restart
 - the `gone` wake names the worktree and branch, and the new manager runs `ctl list` and `ctl wakes` first
