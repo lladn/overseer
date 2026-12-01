@@ -39,3 +39,7 @@ A message starting with "overseer wake" means workers need you. Run `ctl wakes`.
 Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
 
 If workers are active and no wake has come for a long time, run `ctl wakes` yourself.
+
+## Quiet
+
+The user turns quiet mode on with `/quiet` or "quiet mode" and off with `/quiet off`. Run `{overseer} ctl quiet on` or `{overseer} ctl quiet off` (`ctl quiet status` shows the current state) and confirm in one line. While on, only urgent wakes (needs-decision, blocked, herdr-blocked, failed, gone, stale) reach you, and queued routine ones (done, shipped, merged) arrive in the same batch; turning it off delivers any backlog.
