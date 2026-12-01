@@ -41,3 +41,14 @@ A message starting with "overseer wake" means workers need you. Run `ctl wakes`.
 Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
 
 If workers are active and no wake has come for a long time, run `ctl wakes` yourself.
+
+## Standup
+
+When the user types `/standup` or "standup", answer from visible session history only. Run no tools and gather no fresh state. Overseer wakes (messages starting with "overseer wake") and tool output are not user messages.
+
+1. Recap what happened after the user's previous real message and before this one: tasks done, shipped, merged, failed, gone, decisions made, work still running. Keep every full PR URL.
+2. List every open decision in the whole visible session: questions you put to the user, including relayed `needs-decision`, `blocked` and `herdr-blocked` worker questions, that no later user message answered. A later unrelated user message does not close an earlier decision.
+3. If nothing happened and no decision is open, say so in one sentence.
+4. Then walk the open decisions one at a time, highest impact first (say it is your pick): the decision, why it matters, the options, a recommendation. After the user answers, act on it and present the next one.
+
+If `/standup` is the user's first message in the session, or compaction hid the boundary, instead run `ctl list` and `ctl wakes` and give a short digest of current state and anything waiting on the user.
