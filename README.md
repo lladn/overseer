@@ -34,7 +34,7 @@ There are two entry points. Both must run inside a herdr pane, from the repo roo
 - A: run `overseer`. The watcher starts in the background and this pane becomes the manager.
 - B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
 
-In a manager session, type `/standup` (or "standup") for a recap of what happened since your last message, then a one-at-a-time walk through every open decision, highest impact first. It reads session history only; as your first message it runs `ctl list` and `ctl wakes` instead and gives a digest. The `skill/standup` skill makes the slash command reach the manager, which follows the `## Standup` section of its prompt.
+In a manager session, type `/standup` (or "standup") for a recap of what happened since your last message, then a one-at-a-time walk through every open decision, highest impact first. It reads session history plus `ctl decisions` (open decisions persist in the store across restarts and compaction); as your first message it runs `ctl list`, `ctl wakes` and `ctl decisions` instead and gives a digest. The `skill/standup` skill makes the slash command reach the manager, which follows the `## Standup` section of its prompt.
 
 ## The flow
 
@@ -74,6 +74,9 @@ Your own global Claude Code hooks also fire in workers. If you have a context-ha
 | `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
+| `ask [--task <id\|name>] <question>` | Record a question put to the user. Prints the decision id |
+| `decisions [--all]` | Open decisions as JSON (`--all` includes answered). `needs-decision`, `blocked` and `herdr-blocked` wakes open one automatically |
+| `answer <id> <answer>` | Close a decision with the user's answer |
 | `quiet on\|off\|status` | Quiet mode: only urgent wakes interrupt the manager |
 | `send <t_N\|name> <text>` | Type text plus Enter into the task's current pane (worker or validator). Errors if no live pane |
 | `read <t_N\|name> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |

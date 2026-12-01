@@ -64,6 +64,21 @@ enum Ctl {
         #[arg(required = true)]
         seqs: Vec<String>,
     },
+    /// Record a question put to the user
+    Ask {
+        /// Task id or name the question is about
+        #[arg(long)]
+        task: Option<String>,
+        question: String,
+    },
+    /// Open decisions as JSON
+    Decisions {
+        /// Include answered ones
+        #[arg(long)]
+        all: bool,
+    },
+    /// Close a decision with the user's answer
+    Answer { id: i64, answer: String },
     /// Quiet mode: only urgent wakes interrupt the manager
     Quiet {
         #[arg(value_parser = ["on", "off", "status"])]
@@ -107,6 +122,9 @@ fn main() {
             Ctl::List { json } => overseer::ctl::list(json),
             Ctl::Wakes { all } => overseer::ctl::wakes(all),
             Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
+            Ctl::Ask { task, question } => overseer::ctl::ask(task.as_deref(), &question),
+            Ctl::Decisions { all } => overseer::ctl::decisions(all),
+            Ctl::Answer { id, answer } => overseer::ctl::answer(id, &answer),
             Ctl::Quiet { mode } => overseer::ctl::quiet(&mode),
             Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),
             Ctl::Send { task, text } => overseer::ctl::send(&task, &text),

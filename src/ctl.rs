@@ -530,6 +530,31 @@ pub fn ack(seqs: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Record a question put to the user, linked to a task by id or name.
+pub fn ask(task: Option<&str>, question: &str) -> Result<()> {
+    let store = Store::open(&db_path()?)?;
+    let task_id = task
+        .map(|t| find_task(store.tasks()?, t).map(|t| t.id))
+        .transpose()?;
+    let id = store.ask(task_id, question)?;
+    println!("{}", json!({"decision": id}));
+    Ok(())
+}
+
+/// Open decisions (all with `all`), as JSON.
+pub fn decisions(all: bool) -> Result<()> {
+    let d = Store::open(&db_path()?)?.decisions(all)?;
+    println!("{}", serde_json::to_string_pretty(&d)?);
+    Ok(())
+}
+
+/// Close a decision with the user's answer.
+pub fn answer(id: i64, answer: &str) -> Result<()> {
+    Store::open(&db_path()?)?.answer(id, answer)?;
+    println!("{}", json!({"answered": id}));
+    Ok(())
+}
+
 /// A task by id (`t_3` or `3`) or by name.
 fn find_task(tasks: Vec<store::Task>, key: &str) -> Result<store::Task> {
     let id = store::parse_task_id(key).ok();
