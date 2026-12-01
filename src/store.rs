@@ -19,6 +19,9 @@ pub struct NewTask<'a> {
     pub validation: Option<&'a str>,
 }
 
+/// `meta` key holding "on" while quiet mode is on.
+pub const QUIET_KEY: &str = "quiet";
+
 #[derive(Debug, Serialize)]
 pub struct Wake {
     pub seq: i64,
@@ -360,13 +363,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Wakes neither pushed to the manager nor acked.
-    pub fn unpushed_count(&self) -> Result<u32> {
-        Ok(self.db.query_row(
-            "SELECT COUNT(*) FROM wakes WHERE pushed_at IS NULL AND acked_at IS NULL",
-            [],
-            |r| r.get(0),
-        )?)
+    /// Reasons of the wakes neither pushed to the manager nor acked.
+    pub fn unpushed_reasons(&self) -> Result<Vec<String>> {
+        let mut st = self
+            .db
+            .prepare("SELECT reason FROM wakes WHERE pushed_at IS NULL AND acked_at IS NULL")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn unpushed_count(&self) -> Result<usize> {
+        Ok(self.unpushed_reasons()?.len())
     }
 
     pub fn mark_pushed(&self) -> Result<usize> {

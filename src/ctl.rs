@@ -2,7 +2,7 @@
 
 use crate::dispatch::{self, Target};
 use crate::herdr::{Client, has_code};
-use crate::store::{NewTask, Store, Task};
+use crate::store::{NewTask, QUIET_KEY, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -503,6 +503,19 @@ pub fn wakes(all: bool) -> Result<()> {
     Ok(())
 }
 
+/// `quiet on|off|status`: while on, the watcher only pushes urgent wakes to the manager.
+pub fn quiet(mode: &str) -> Result<()> {
+    let s = Store::open(&db_path()?)?;
+    match mode {
+        "on" | "off" => s.set_meta(QUIET_KEY, mode)?,
+        "status" => {}
+        _ => bail!("use `ctl quiet on|off|status`"),
+    }
+    let on = s.meta(QUIET_KEY)?.as_deref() == Some("on");
+    println!("{}", json!({"quiet": if on { "on" } else { "off" }}));
+    Ok(())
+}
+
 /// Ack wakes by seq: `7` or `#7`.
 pub fn ack(seqs: &[String]) -> Result<()> {
     let seqs = (seqs.iter())
@@ -520,7 +533,9 @@ pub fn ack(seqs: &[String]) -> Result<()> {
 /// Record a question put to the user, linked to a task by id or name.
 pub fn ask(task: Option<&str>, question: &str) -> Result<()> {
     let store = Store::open(&db_path()?)?;
-    let task_id = task.map(|t| find_task(&store, t)).transpose()?;
+    let task_id = task
+        .map(|t| find_task(store.tasks()?, t).map(|t| t.id))
+        .transpose()?;
     let id = store.ask(task_id, question)?;
     println!("{}", json!({"decision": id}));
     Ok(())
@@ -540,24 +555,41 @@ pub fn answer(id: i64, answer: &str) -> Result<()> {
     Ok(())
 }
 
-/// A task name, else `t_3` or `3`.
-fn find_task(store: &Store, task: &str) -> Result<i64> {
-    let tasks = store.tasks()?;
-    let by_name = tasks.iter().find(|t| t.name == task);
-    let by_id = store::parse_task_id(task).ok();
-    (by_name.map(|t| t.id))
-        .or_else(|| by_id.filter(|i| tasks.iter().any(|t| t.id == *i)))
-        .with_context(|| format!("no such task {task}: run `ctl list` for the names"))
+/// A task by id (`t_3` or `3`) or by name.
+fn find_task(tasks: Vec<store::Task>, key: &str) -> Result<store::Task> {
+    let id = store::parse_task_id(key).ok();
+    let mut hits = (tasks.into_iter()).filter(|t| Some(t.id) == id || t.name == key);
+    let t = (hits.next())
+        .with_context(|| format!("no such task {key}: run `ctl list` for the names"))?;
+    if hits.next().is_some() {
+        bail!("{key} is both a task id and a task name: use t_{key} for the id");
+    }
+    Ok(t)
+}
+
+/// Send text plus Enter to the task's current pane (worker, or validator after the switch).
+pub fn send(task: &str, text: &str) -> Result<()> {
+    let t = find_task(Store::open(&db_path()?)?.tasks()?, task)?;
+    let Some(pane) = t.pane_id else {
+        bail!(
+            "task {} ({}) has no live pane (status {})",
+            t.id,
+            t.name,
+            t.status
+        );
+    };
+    Client::from_env()?
+        .call("agent.prompt", json!({"target": pane, "text": text}))
+        .with_context(|| format!("sending to pane {pane}; is the task still running?"))?;
+    Ok(())
 }
 
 /// Print the tail of a worker's pane.
 pub fn read(task: &str, lines: u32) -> Result<()> {
-    let id = store::parse_task_id(task)?;
     let db = db_path()?;
     let store = Store::open(&db)?;
-    let t = (store.tasks()?.into_iter())
-        .find(|t| t.id == id)
-        .with_context(|| format!("no such task {task}: run `ctl list` for the names"))?;
+    let t = find_task(store.tasks()?, task)?;
+    let id = t.id;
     // purged or gone: the pane is closed, so show what the worker reported instead
     let Some(pane) = t.pane_id else {
         for (verb, msg) in store.reports(id)? {
@@ -648,6 +680,35 @@ mod tests {
             message: "m".into(),
         }
         .into()
+    }
+
+    #[test]
+    fn tasks_resolve_by_id_or_name() {
+        let task = |id, name: &str| store::Task {
+            id,
+            name: name.into(),
+            shape: String::new(),
+            rule: String::new(),
+            profile_json: String::new(),
+            status: String::new(),
+            workspace_id: None,
+            pane_id: None,
+            branch: String::new(),
+            worktree: String::new(),
+            brief_path: None,
+            created_at: 0,
+            updated_at: 0,
+            validation: None,
+            launch_json: None,
+        };
+        let all = || vec![task(12, "ctl-send"), task(13, "other")];
+        for k in ["t_12", "12", "ctl-send"] {
+            assert_eq!(find_task(all(), k).unwrap().id, 12);
+        }
+        assert!(find_task(all(), "nope").is_err());
+        let clash = || vec![task(5, "12"), task(12, "ctl-send")];
+        assert!(find_task(clash(), "12").is_err());
+        assert_eq!(find_task(clash(), "t_12").unwrap().id, 12);
     }
 
     #[test]

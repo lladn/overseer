@@ -6,6 +6,20 @@ fn all(_: &str) -> bool {
     true
 }
 
+/// Launch args minus the always-on attribution-off `--settings` pair.
+fn bare(args: &[String]) -> Vec<String> {
+    let mut v = args.to_vec();
+    if let Some(i) = v.iter().position(|a| a == "--settings") {
+        let j: serde_json::Value = serde_json::from_str(&v[i + 1]).unwrap();
+        assert_eq!(
+            j["attribution"],
+            serde_json::json!({"commit": "", "pr": ""})
+        );
+        v.drain(i..i + 2);
+    }
+    v
+}
+
 #[test]
 fn fixture_resolves() {
     let (d, w) = parse(FIXTURE).unwrap();
@@ -18,12 +32,12 @@ fn fixture_resolves() {
     for (i, (m, e)) in want.iter().enumerate() {
         let r = d.resolve(Target::Rule(i), all).unwrap();
         assert_eq!(r.launch.kind, "claude");
-        assert_eq!(r.launch.args, ["--model", m, "--effort", e]);
+        assert_eq!(bare(&r.launch.args), ["--model", m, "--effort", e]);
     }
     let r = d.resolve(Target::Default, all).unwrap();
     assert_eq!(r.profile.model.as_deref(), Some("claude-sonnet-5-5"));
     assert_eq!(
-        r.launch.args,
+        bare(&r.launch.args),
         ["--model", "claude-sonnet-5-5", "--effort", "medium"]
     );
     assert!(d.resolve(Target::Rule(3), all).is_err());
@@ -67,7 +81,7 @@ fn effort_mapping() {
         d.resolve(Target::Default, all).unwrap().launch
     };
     let l = one("claude", "ultra");
-    assert_eq!(l.args, ["--model", "m"]);
+    assert_eq!(bare(&l.args), ["--model", "m"]);
     assert_eq!(l.warnings.len(), 1);
     assert_eq!(one("grok", "xhigh").args, ["--model", "m"]);
     assert_eq!(
@@ -126,12 +140,12 @@ fn auth_modes() {
         let d = one("claude", extra).unwrap().0;
         d.resolve(Target::Default, all).unwrap().launch
     };
-    assert!(l("").args.is_empty());
-    assert_eq!(
-        l(r#","auth":"subscription""#).args,
-        ["--settings", r#"{"forceLoginMethod":"claudeai"}"#]
-    );
-    assert!(l(r#","auth":"api""#).args.is_empty());
+    assert!(bare(&l("").args).is_empty());
+    let sub = l(r#","auth":"subscription""#).args;
+    assert_eq!(sub[0], "--settings");
+    let v: serde_json::Value = serde_json::from_str(&sub[1]).unwrap();
+    assert_eq!(v["forceLoginMethod"], "claudeai");
+    assert!(bare(&l(r#","auth":"api""#).args).is_empty());
     let cmd = r#"security find-generic-password -a $USER -s "k" -w"#;
     let extra = serde_json::json!({"auth": "api", "api_key_helper": cmd}).to_string();
     let extra = format!(",{}", &extra[1..extra.len() - 1]);
