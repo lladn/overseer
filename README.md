@@ -72,6 +72,9 @@ Your own global Claude Code hooks also fire in workers. If you have a context-ha
 | `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
+| `ask [--task <id\|name>] <question>` | Record a question put to the user. Prints the decision id |
+| `decisions [--all]` | Open decisions as JSON (`--all` includes answered). `needs-decision`, `blocked` and `herdr-blocked` wakes open one automatically |
+| `answer <id> <answer>` | Close a decision with the user's answer |
 | `read <t_N> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
 | `attach-manager` | Make the calling Claude session the manager (entry point B) |
 

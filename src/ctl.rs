@@ -517,6 +517,43 @@ pub fn ack(seqs: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Record a question put to the user, linked to a task by id or name.
+pub fn ask(task: Option<&str>, question: &str) -> Result<()> {
+    let store = Store::open(&db_path()?)?;
+    let task_id = task.map(|t| find_task(&store, t)).transpose()?;
+    let id = store.ask(task_id, question)?;
+    println!("{}", json!({"decision": id}));
+    Ok(())
+}
+
+/// Open decisions (all with `all`), as JSON.
+pub fn decisions(all: bool) -> Result<()> {
+    let d = Store::open(&db_path()?)?.decisions(all)?;
+    println!("{}", serde_json::to_string_pretty(&d)?);
+    Ok(())
+}
+
+/// Close a decision with the user's answer.
+pub fn answer(id: &str, answer: &str) -> Result<()> {
+    let n = id.strip_prefix('#').unwrap_or(id);
+    let n = n
+        .parse()
+        .with_context(|| format!("bad decision id {id:?}: use the numbers from `ctl decisions`"))?;
+    Store::open(&db_path()?)?.answer(n, answer)?;
+    println!("{}", json!({"answered": n}));
+    Ok(())
+}
+
+/// A task name, else `t_3` or `3`.
+fn find_task(store: &Store, task: &str) -> Result<i64> {
+    let tasks = store.tasks()?;
+    let by_name = tasks.iter().find(|t| t.name == task);
+    let by_id = store::parse_task_id(task).ok();
+    (by_name.map(|t| t.id))
+        .or_else(|| by_id.filter(|i| tasks.iter().any(|t| t.id == *i)))
+        .with_context(|| format!("no such task {task}: run `ctl list` for the names"))
+}
+
 /// Print the tail of a worker's pane.
 pub fn read(task: &str, lines: u32) -> Result<()> {
     let id = store::parse_task_id(task)?;

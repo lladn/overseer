@@ -32,6 +32,17 @@ pub struct Wake {
 }
 
 #[derive(Debug, Serialize)]
+pub struct Decision {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub task: Option<String>,
+    pub question: String,
+    pub created_at: i64,
+    pub answer: Option<String>,
+    pub answered_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Task {
     pub id: i64,
     pub name: String,
@@ -66,6 +77,9 @@ CREATE TABLE IF NOT EXISTS wakes (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES tasks(id),
   reason TEXT NOT NULL, msg TEXT NOT NULL, created_at INTEGER NOT NULL, pushed_at INTEGER,
   acked_at INTEGER);
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER REFERENCES tasks(id), reason TEXT,
+  question TEXT NOT NULL, created_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
 /// Report verbs that wake the manager. `gone` is only set by the watcher.
@@ -217,6 +231,7 @@ impl Store {
                 ),
                 params![id, verb, msg],
             )?;
+            open_for_wake(&tx, id, verb, msg)?;
         }
         Ok(tx.commit()?)
     }
@@ -264,7 +279,57 @@ impl Store {
             ),
             params![task_id, reason, msg],
         )?;
+        if n > 0 {
+            open_for_wake(&self.db, task_id, reason, msg)?;
+        }
         Ok(n > 0)
+    }
+
+    /// Record a question put to the user; `task_id` links it to a task.
+    pub fn ask(&self, task_id: Option<i64>, question: &str) -> Result<i64> {
+        self.db.execute(
+            &format!(
+                "INSERT INTO decisions (task_id, question, created_at) VALUES (?1, ?2, {NOW})"
+            ),
+            params![task_id, question],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Unanswered decisions, or all with `all`, oldest first.
+    pub fn decisions(&self, all: bool) -> Result<Vec<Decision>> {
+        let mut st = self.db.prepare(
+            "SELECT d.id, d.task_id, t.name, d.question, d.created_at, d.answer, d.answered_at
+             FROM decisions d LEFT JOIN tasks t ON t.id = d.task_id
+             WHERE ?1 OR d.answered_at IS NULL ORDER BY d.id",
+        )?;
+        let rows = st.query_map([all], |r| {
+            Ok(Decision {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                task: r.get(2)?,
+                question: r.get(3)?,
+                created_at: r.get(4)?,
+                answer: r.get(5)?,
+                answered_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Close an open decision with the user's answer.
+    pub fn answer(&self, id: i64, answer: &str) -> Result<()> {
+        let n = self.db.execute(
+            &format!(
+                "UPDATE decisions SET answer = ?2, answered_at = {NOW}
+                 WHERE id = ?1 AND answered_at IS NULL"
+            ),
+            params![id, answer],
+        )?;
+        if n == 0 {
+            bail!("no open decision #{id}: run `ctl decisions`");
+        }
+        Ok(())
     }
 
     pub fn wakes(&self, include_acked: bool) -> Result<Vec<Wake>> {
@@ -347,6 +412,23 @@ impl Store {
         let rows = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// A `needs-decision`, `blocked` or `herdr-blocked` wake opens a decision, unless one is
+/// already open for this task and reason.
+fn open_for_wake(db: &Connection, task_id: i64, reason: &str, msg: &str) -> Result<()> {
+    if !matches!(reason, "needs-decision" | "blocked" | "herdr-blocked") {
+        return Ok(());
+    }
+    db.execute(
+        &format!(
+            "INSERT INTO decisions (task_id, reason, question, created_at)
+             SELECT ?1, ?2, ?3, {NOW} WHERE NOT EXISTS (
+               SELECT 1 FROM decisions WHERE task_id = ?1 AND reason = ?2 AND answered_at IS NULL)"
+        ),
+        params![task_id, reason, msg],
+    )?;
+    Ok(())
 }
 
 fn active(db: &Connection) -> Result<u32> {
@@ -472,6 +554,45 @@ mod tests {
         assert_eq!(s.claim_queued(1).unwrap(), [b]);
         assert_eq!(s.claim_queued(2).unwrap(), [c]);
         assert_eq!(s.active_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn decisions_open_list_answer() {
+        let (s, id) = store();
+        let d = s.ask(Some(id), "ship it?").unwrap();
+        let g = s.ask(None, "which db?").unwrap();
+        let open = s.decisions(false).unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].task.as_deref(), Some("a"));
+        assert_eq!(open[1].task, None);
+        s.answer(d, "yes").unwrap();
+        assert!(s.answer(d, "again").is_err());
+        assert!(s.answer(99, "x").is_err());
+        let open = s.decisions(false).unwrap();
+        assert_eq!(open.iter().map(|d| d.id).collect::<Vec<_>>(), [g]);
+        let all = s.decisions(true).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].answer.as_deref(), Some("yes"));
+        assert!(all[0].answered_at.is_some());
+    }
+
+    #[test]
+    fn wakes_open_decisions_once_per_task_and_reason() {
+        let (mut s, id) = store();
+        s.report(id, "needs-decision", "which db?").unwrap();
+        s.report(id, "needs-decision", "which db, again?").unwrap();
+        s.report(id, "blocked", "no creds").unwrap();
+        s.report(id, "done", "ok").unwrap();
+        assert!(s.wake_once(id, "herdr-blocked", "stuck").unwrap());
+        assert!(s.wake_once(id, "stale", "old").unwrap());
+        let q: Vec<_> = (s.decisions(false).unwrap().into_iter())
+            .map(|d| d.question)
+            .collect();
+        assert_eq!(q, ["which db?", "no creds", "stuck"]);
+        // answered: the same reason may open a new one
+        s.answer(1, "sqlite").unwrap();
+        s.report(id, "needs-decision", "which db now?").unwrap();
+        assert_eq!(s.decisions(false).unwrap().len(), 3);
     }
 
     #[test]
