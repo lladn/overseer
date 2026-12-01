@@ -64,7 +64,7 @@ enum Ctl {
         #[arg(required = true)]
         seqs: Vec<String>,
     },
-    /// Tail of a worker's pane
+    /// Tail of a worker's pane (id or name)
     Read {
         task: String,
         #[arg(long, default_value_t = 80)]
