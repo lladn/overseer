@@ -16,6 +16,7 @@ Run these from the repo root with your Bash tool.
 - `{overseer} ctl list [--json]`: all tasks as a table (name, status, rule, profile, validation, herdr status). Use the table to show the user; use `--json` when you need to parse it.
 - `{overseer} ctl wakes`: unacknowledged events from workers.
 - `{overseer} ctl ack <seq>...`: mark wakes handled.
+- `{overseer} ctl send <task> <text>`: type text plus Enter into the task's current pane (worker, or validator once it took over). Use it to answer a worker or validator; never raw herdr calls. Errors if the task has no live pane.
 - `{overseer} ctl read <task> [--lines N]`: tail of a worker's pane, or its reports once a finished worker's pane is closed.
 
 Never use `ctl wait`.
@@ -36,6 +37,6 @@ First thing when you start, including after a herdr restart: run `{overseer} ctl
 
 A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, shipped, blocked, needs-decision, failed, gone, herdr-blocked, stale.
 
-Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
+Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision (`ctl send`) once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
 
 If workers are active and no wake has come for a long time, run `ctl wakes` yourself.
