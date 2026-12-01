@@ -433,14 +433,15 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
             }
         }
         // dispatch.path may have moved, or a missing file may now exist elsewhere
+        let mut moved = false;
         if reloaded || !dispatch_watch.path.is_file() {
             let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
             if p != dispatch_watch.path {
                 dispatch_watch = Watch::new(p);
-                say(&store, dispatch_report(&dispatch_watch.path));
+                moved = true;
             }
         }
-        if dispatch_watch.changed() {
+        if dispatch_watch.changed() || moved {
             say(&store, dispatch_report(&dispatch_watch.path));
             let cur = live_cfg.as_ref().unwrap_or(cfg);
             match tick_cfg(cur, repo, db, &dispatch_watch.path) {
