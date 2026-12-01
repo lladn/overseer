@@ -417,7 +417,6 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("event threads ended"),
         }
-        let mut reloaded = false;
         if config_watch.changed() {
             match config::load()
                 .and_then(|new| Ok((tick_cfg(&new, repo, db, &dispatch_path(&new))?, new)))
@@ -427,19 +426,16 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
                     merge_poll = Duration::from_secs(new.cleanup.merge_poll_s);
                     say(&store, ["config reloaded".to_string()]);
                     live_cfg = Some(new);
-                    reloaded = true;
                 }
                 Err(e) => say(&store, [format!("config error: {e:#}")]),
             }
         }
-        // dispatch.path may have moved, or a missing file may now exist elsewhere
-        let mut moved = false;
-        if reloaded || !dispatch_watch.path.is_file() {
-            let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
-            if p != dispatch_watch.path {
-                dispatch_watch = Watch::new(p);
-                moved = true;
-            }
+        // dispatch.path may have moved, a missing file may now exist elsewhere,
+        // or a new ./dispatch.json may now shadow the global one
+        let p = dispatch_path(live_cfg.as_ref().unwrap_or(cfg));
+        let moved = p != dispatch_watch.path;
+        if moved {
+            dispatch_watch = Watch::new(p);
         }
         if dispatch_watch.changed() || moved {
             say(&store, dispatch_report(&dispatch_watch.path));
