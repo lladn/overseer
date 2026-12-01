@@ -127,6 +127,8 @@ pub fn start() -> Result<()> {
         model: Some(m.model.clone()),
         effort: Some(m.effort.clone()),
         provider: None,
+        auth: None,
+        api_key_helper: None,
     })?;
     l.warnings.iter().for_each(|w| eprintln!("warn: {w}"));
     if let Some(p) = known {

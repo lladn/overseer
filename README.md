@@ -107,6 +107,8 @@ Rules that map a kind of task to a harness, model and effort. The format is firs
 
 Lookup order: `dispatch.path` in config.toml, then `./dispatch.json`, then `~/.config/overseer/dispatch.json`. The first one found is used whole, with no merge. Run `overseer ctl dispatch` to check it. Rule indices come from this list, so the manager re-reads it before each spawn.
 
+Claude profiles can pick their auth with `auth`: `"subscription"` forces the logged-in account, `"api"` uses an API key. For `"api"`, `api_key_helper` is a shell command that prints the key (Claude Code runs it, so the key never lands in dispatch.json or the args); without it, `ANTHROPIC_API_KEY` from the environment is used. Absent `auth` leaves claude's default. See `examples/dispatch.json`. An exported `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` overrides `"subscription"`, so keep it out of your global shell config; overseer warns at spawn when one is set. The manager and validator keep their current auth.
+
 ## Rules overseer holds to
 
 - R1: the manager is read-only. Only workers touch code. (Prompt-level: an attached session keeps its own tools.)

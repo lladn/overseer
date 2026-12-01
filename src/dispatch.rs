@@ -12,6 +12,8 @@ pub struct Profile {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub provider: Option<String>,
+    pub auth: Option<String>,
+    pub api_key_helper: Option<String>,
 }
 
 #[derive(Debug)]
@@ -55,6 +57,8 @@ const PROFILE: &[&str] = &[
     "model",
     "effort",
     "provider",
+    "auth",
+    "api_key_helper",
     "quota_scope",
     "floor",
 ];
@@ -94,11 +98,24 @@ fn profile(v: &Value, loc: &str, w: &mut Vec<String>) -> Result<Profile> {
     if !harness::known(&h) {
         bail!("{loc}: unknown harness {h:?}");
     }
+    let auth = string(m, "auth", loc)?;
+    if let Some(a) = auth
+        .as_deref()
+        .filter(|a| !matches!(*a, "subscription" | "api"))
+    {
+        bail!("{loc}.auth: expected \"subscription\" or \"api\", got {a:?}");
+    }
+    let api_key_helper = string(m, "api_key_helper", loc)?;
+    if api_key_helper.is_some() && auth.as_deref() != Some("api") {
+        bail!("{loc}.api_key_helper: only valid with auth \"api\"");
+    }
     Ok(Profile {
         harness: h,
         model: string(m, "model", loc)?,
         effort: string(m, "effort", loc)?,
         provider: string(m, "provider", loc)?,
+        auth,
+        api_key_helper,
     })
 }
 

@@ -2,6 +2,7 @@
 
 use crate::dispatch::Profile;
 use anyhow::{Result, bail};
+use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
 pub struct Launch {
@@ -42,6 +43,30 @@ pub fn launch(p: &Profile) -> Result<Launch> {
                 _ => "--effort",
             };
             args.extend([flag.to_string(), e.clone()]);
+        }
+    }
+    if let Some(a) = &p.auth {
+        let settings = match (kind, a.as_str(), &p.api_key_helper) {
+            ("claude", "subscription", _) => {
+                // an env key beats forceLoginMethod and would bill the API
+                for v in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+                    if std::env::var_os(v).is_some() {
+                        warnings.push(format!(
+                            "claude: {v} is set and overrides subscription auth"
+                        ));
+                    }
+                }
+                Some(json!({"forceLoginMethod": "claudeai"}))
+            }
+            ("claude", _, Some(h)) => Some(json!({"apiKeyHelper": h})),
+            ("claude", ..) => None,
+            _ => {
+                warnings.push(format!("auth ignored for {kind}"));
+                None
+            }
+        };
+        if let Some(v) = settings {
+            args.extend(["--settings".to_string(), v.to_string()]);
         }
     }
     Ok(Launch {
