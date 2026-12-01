@@ -2,7 +2,7 @@
 
 use crate::dispatch::Profile;
 use anyhow::{Result, bail};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 
 pub struct Launch {
@@ -76,6 +76,20 @@ pub fn launch(p: &Profile) -> Result<Launch> {
     })
 }
 
+/// Run `command` as a claude Stop hook through `--settings`. Merges into an existing
+/// `--settings` JSON (auth), since claude takes one.
+pub fn add_stop_hook(args: &mut Vec<String>, command: &str) {
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": command}]}]});
+    match args.iter().position(|a| a == "--settings") {
+        Some(i) if i + 1 < args.len() => {
+            let mut v: Value = serde_json::from_str(&args[i + 1]).unwrap_or_default();
+            v["hooks"] = hooks;
+            args[i + 1] = v.to_string();
+        }
+        _ => args.extend(["--settings".into(), json!({"hooks": hooks}).to_string()]),
+    }
+}
+
 pub fn installed(harness: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
@@ -84,4 +98,39 @@ pub fn installed(harness: &str) -> bool {
         std::fs::metadata(d.join(harness))
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_hook_merges_into_the_auth_settings() {
+        let mut args = vec![
+            "--settings".to_string(),
+            r#"{"forceLoginMethod":"claudeai"}"#.to_string(),
+            "--model".to_string(),
+            "m".to_string(),
+        ];
+        add_stop_hook(&mut args, "ov ctl stop-hook");
+        assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1);
+        let v: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(v["forceLoginMethod"], "claudeai");
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "ov ctl stop-hook"
+        );
+        assert_eq!(args[2..], ["--model", "m"]);
+    }
+
+    #[test]
+    fn stop_hook_adds_settings_when_there_are_none() {
+        let mut args = vec!["--model".to_string(), "m".to_string()];
+        add_stop_hook(&mut args, "ov ctl stop-hook");
+        let v: Value = serde_json::from_str(&args[3]).unwrap();
+        assert_eq!(
+            (args[2].as_str(), v.as_object().unwrap().len()),
+            ("--settings", 1)
+        );
+    }
 }

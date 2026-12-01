@@ -16,6 +16,7 @@ fn cfg(d: &Path, close_done_panes: bool) -> TickCfg {
         db: d.join("s.db"),
         stale_after_s: FRESH,
         max_workers: 4,
+        max_relays: 3,
         close_done_panes,
         validator_kind: "claude".into(),
         validator_args: vec!["--model".into(), "m".into()],
@@ -226,4 +227,35 @@ fn shipped_task_without_agent_is_not_gone() {
     let t = &s.tasks().unwrap()[0];
     assert_eq!((t.status.as_str(), t.pane_id.as_deref()), ("shipped", None));
     assert_eq!(s.wakes(true).unwrap().len(), 1);
+}
+
+#[test]
+fn quiet_holds_routine_wakes_until_an_urgent_one() {
+    let d = dir("quiet");
+    let f = Fake::start(&d, true, &["w1:p5"]);
+    let c = Client::new(&f.sock);
+    let mut s = done_store(&d);
+    s.set_meta("manager_pane_id", "w1:p1").unwrap();
+    s.set_meta("quiet", "on").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert!(f.calls("agent.prompt").is_empty());
+    assert_eq!(s.unpushed_count().unwrap(), 1);
+    // an urgent wake pushes the whole batch
+    s.report(1, "blocked", "stuck").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    let p = f.calls("agent.prompt");
+    assert_eq!(p.len(), 1);
+    let text = p[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("overseer wake: 2 new (1 urgent, 1 routine"),
+        "{text}"
+    );
+    assert_eq!(s.unpushed_count().unwrap(), 0);
+    // quiet off pushes a queued backlog
+    s.report(1, "done", "again").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(f.calls("agent.prompt").len(), 1);
+    s.set_meta("quiet", "off").unwrap();
+    tick(&c, &mut s, &cfg(&d, true), NOW).unwrap();
+    assert_eq!(f.calls("agent.prompt").len(), 2);
 }

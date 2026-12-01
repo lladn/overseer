@@ -160,6 +160,7 @@ fn spawn_at_cap_queues_and_a_free_slot_launches_it() {
         db: e.db.clone(),
         stale_after_s: u64::MAX / 2,
         max_workers: 1,
+        max_relays: 3,
         close_done_panes: true,
         validator_kind: "claude".into(),
         validator_args: vec![],
