@@ -24,7 +24,7 @@ herdr's agent panel is the live view of every worker. `overseer ctl list` shows 
 
 ```
 cargo install --path .
-cp -r skill/overseer skill/ahoy ~/.claude/skills/
+cp -r skill/overseer skill/standup ~/.claude/skills/
 ```
 
 ## Start
@@ -34,7 +34,7 @@ There are two entry points. Both must run inside a herdr pane, from the repo roo
 - A: run `overseer`. The watcher starts in the background and this pane becomes the manager.
 - B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
 
-In a manager session, type `/ahoy` (or "ahoy") for a recap of what happened since your last message, then a one-at-a-time walk through every open decision, highest impact first. It reads session history only; as your first message it runs `ctl list` and `ctl wakes` instead and gives a digest. The `skill/ahoy` skill makes the slash command reach the manager, which follows the `## Ahoy` section of its prompt.
+In a manager session, type `/standup` (or "standup") for a recap of what happened since your last message, then a one-at-a-time walk through every open decision, highest impact first. It reads session history only; as your first message it runs `ctl list` and `ctl wakes` instead and gives a digest. The `skill/standup` skill makes the slash command reach the manager, which follows the `## Standup` section of its prompt.
 
 ## The flow
 
