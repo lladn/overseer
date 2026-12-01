@@ -1,16 +1,16 @@
 # overseer
 
-One manager agent that dispatches worker agents into git worktrees, all inside [herdr](https://herdr.dev). You talk to the manager. It writes a brief per task, picks a model from your dispatch rules, and starts a worker in its own worktree and herdr pane. When a worker reports, the manager is woken.
+One manager agent that dispatches worker agents into git worktrees, all inside [herdr](https://herdr.dev). You talk to the manager. It writes a brief per task, picks a model from your dispatch rules, and starts a worker in its own worktree and herdr tab. When a worker reports, the manager is woken.
 
 ## Layout
 
 ```
 herdr workspace (your repo)
   tab 1: manager      you talk here, nothing else
-  tab 2: agents       overseer watcher pane, then one pane per worker (cwd = its worktree)
+  tab 2..n: <name>    one tab per worker (cwd = its worktree)
 ```
 
-herdr's agent panel is the live view of every worker. `overseer ctl list` shows the same tasks as a table. The watcher is a headless process: it reconciles tasks against herdr, wakes the manager, purges finished panes, starts validators, polls for merges and starts queued tasks. Wakes and queued tasks only move while it runs.
+herdr's agent panel is the live view of every worker. `overseer ctl list` shows the same tasks as a table. The watcher is a headless background process that logs to `watcher.log` and exits once the manager agent is gone: it reconciles tasks against herdr, wakes the manager, purges finished panes, starts validators, polls for merges and starts queued tasks. Wakes and queued tasks only move while it runs.
 
 ## Requirements
 
@@ -31,14 +31,14 @@ cp -r skill/overseer ~/.claude/skills/
 
 There are two entry points. Both must run inside a herdr pane, from the repo root.
 
-- A: run `overseer`. The watcher starts in the agents tab and this pane becomes the manager.
+- A: run `overseer`. The watcher starts in the background and this pane becomes the manager.
 - B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
 
 ## The flow
 
 1. You ask the manager for something.
 2. The manager writes a brief (`# Task`, `## Done when`, `## Delivery`) and runs `ctl spawn`.
-3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a pane in the agents tab and starts the worker with the brief.
+3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a new tab named `<name>` and starts the worker with the brief.
 4. The worker reports with `ctl report`. The watcher turns reports into wakes and prompts the manager when it is idle.
 5. The manager reads the wake, tells you, and acks it.
 
@@ -126,6 +126,7 @@ reports/     scout findings
 drafts/      where the manager writes briefs
 manager.md   the manager prompt
 lock         held by the running watcher
+watcher.log  what the watcher did
 ```
 
 ## Recovery

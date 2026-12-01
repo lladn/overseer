@@ -203,7 +203,11 @@ fn done_task_with_validation_starts_validator() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(f.calls("agent.start")[0]["name"], "a-validate");
-    assert_eq!(f.calls("pane.split")[0]["cwd"], "/x");
+    let tab = &f.calls("tab.create")[0];
+    assert_eq!(
+        (tab["label"].as_str(), tab["cwd"].as_str()),
+        (Some("a-validate"), Some("/x"))
+    );
     assert_eq!(f.calls("agent.prompt").len(), 1);
     assert!(d.join("briefs/t_1.validate.md").exists());
     // a second tick does not start another

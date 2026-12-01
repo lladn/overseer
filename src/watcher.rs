@@ -2,7 +2,7 @@
 
 use crate::ctl::{READY_TIMEOUT, Start, launch_task, start_agent};
 use crate::dispatch::{self, Profile, Target};
-use crate::herdr::{Client, Events};
+use crate::herdr::{Agent, Client, Events};
 use crate::store::{Store, Task};
 use crate::{config, git, harness};
 use anyhow::{Context, Result, bail};
@@ -344,6 +344,17 @@ fn dispatch_path(cfg: &config::Config) -> PathBuf {
     std::path::absolute(&p).unwrap_or(p)
 }
 
+/// True once the manager's agent, after being seen alive, is no longer in herdr.
+/// A new manager pane (attach-manager) starts unseen, so a fresh launch gets time to appear.
+fn manager_gone(seen: &mut Option<String>, manager: Option<&str>, agents: &[Agent]) -> bool {
+    let Some(m) = manager else { return false };
+    if agents.iter().any(|a| a.pane_id == m) {
+        *seen = Some(m.to_string());
+        return false;
+    }
+    seen.as_deref() == Some(m)
+}
+
 fn watch_events(events: Events, id: u64, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         for e in events {
@@ -375,6 +386,7 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
     let mut herdr_down = false;
     let mut version = store.data_version()?;
     say(&store, [format!("watcher started for {}", repo.display())]);
+    let mut manager_seen = None::<String>;
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Msg::Herdr) => dirty = true,
@@ -441,6 +453,13 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
                 }
                 Err(e) => say(&store, [format!("tick failed: {e:#}")]),
             }
+            if let Ok(agents) = c.agents() {
+                let manager = store.meta("manager_pane_id")?;
+                if manager_gone(&mut manager_seen, manager.as_deref(), &agents) {
+                    say(&store, ["manager gone, watcher exiting".to_string()]);
+                    return Ok(());
+                }
+            }
             let mut panes: Vec<String> = (store.meta("manager_pane_id")?.into_iter())
                 .chain(store.tasks()?.into_iter().filter_map(|t| t.pane_id))
                 .collect();
@@ -481,6 +500,27 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
 mod tests {
     use super::*;
     use std::fs::File;
+
+    #[test]
+    fn manager_gone_only_after_seen() {
+        let agent = |p: &str| Agent {
+            pane_id: p.into(),
+            workspace_id: "w1".into(),
+            tab_id: "w1:t1".into(),
+            agent: Some("claude".into()),
+            agent_status: "idle".into(),
+            cwd: None,
+        };
+        let mut seen = None;
+        assert!(!manager_gone(&mut seen, Some("p1"), &[]), "not seen yet");
+        assert!(!manager_gone(&mut seen, None, &[]));
+        assert!(!manager_gone(&mut seen, Some("p1"), &[agent("p1")]));
+        assert!(manager_gone(&mut seen, Some("p1"), &[agent("p2")]));
+        assert!(
+            !manager_gone(&mut seen, Some("p2"), &[]),
+            "new manager unseen"
+        );
+    }
 
     #[test]
     fn watch_sees_create_and_modify() {
