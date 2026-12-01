@@ -69,12 +69,14 @@ enum Ctl {
         #[arg(value_parser = ["on", "off", "status"])]
         mode: String,
     },
-    /// Tail of a worker's pane
+    /// Tail of a worker's pane (id or name)
     Read {
         task: String,
         #[arg(long, default_value_t = 80)]
         lines: u32,
     },
+    /// Send text plus Enter to a task's current pane (id or name)
+    Send { task: String, text: String },
     /// Claude Stop hook for workers: asks for a handoff past the context limit
     #[command(hide = true)]
     StopHook,
@@ -107,6 +109,7 @@ fn main() {
             Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
             Ctl::Quiet { mode } => overseer::ctl::quiet(&mode),
             Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),
+            Ctl::Send { task, text } => overseer::ctl::send(&task, &text),
             Ctl::StopHook => overseer::ctl::stop_hook(),
             Ctl::AttachManager => overseer::start::attach_manager(),
         },

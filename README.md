@@ -75,7 +75,8 @@ Your own global Claude Code hooks also fire in workers. If you have a context-ha
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
 | `quiet on\|off\|status` | Quiet mode: only urgent wakes interrupt the manager |
-| `read <t_N> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
+| `send <t_N\|name> <text>` | Type text plus Enter into the task's current pane (worker or validator). Errors if no live pane |
+| `read <t_N\|name> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
 | `attach-manager` | Make the calling Claude session the manager (entry point B) |
 
 Names are `[a-z0-9][a-z0-9-]*` and unique per project. Task ids look like `t_3`.
