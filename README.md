@@ -24,7 +24,7 @@ herdr's agent panel is the live view of every worker. `overseer ctl list` shows 
 
 ```
 cargo install --path .
-cp -r skill/overseer ~/.claude/skills/
+cp -r skill/overseer skill/quiet skill/standup ~/.claude/skills/
 ```
 
 ## Start
@@ -34,6 +34,8 @@ There are two entry points. Both must run inside a herdr pane, from the repo roo
 - A: run `overseer`. The watcher starts in the background and this pane becomes the manager.
 - B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
 
+In a manager session, type `/standup` (or "standup") for a recap of what happened since your last message, then a one-at-a-time walk through every open decision, highest impact first. It reads session history only; as your first message it runs `ctl list` and `ctl wakes` instead and gives a digest. The `skill/standup` skill makes the slash command reach the manager, which follows the `## Standup` section of its prompt.
+
 ## The flow
 
 1. You ask the manager for something.
@@ -42,11 +44,23 @@ There are two entry points. Both must run inside a herdr pane, from the repo roo
 4. The worker reports with `ctl report`. The watcher turns reports into wakes and prompts the manager when it is idle.
 5. The manager reads the wake, tells you, and acks it.
 
+In a manager session, type `/quiet` (or "quiet mode") to stop routine wakes interrupting it, and `/quiet off` to restore them. While quiet, only `needs-decision`, `blocked`, `herdr-blocked`, `failed`, `gone` and `stale` wakes are pushed; `done`, `shipped`, `merged` and the rest queue up and ride along with the next urgent push, or all arrive once quiet is off. Validators and queued launches are unaffected. The `skill/quiet` skill makes the slash command reach the manager.
+
 A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and opens the PR) or `scout` (read-only research, findings come back in the done message).
 
-Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
+Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `handoff`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
 
 When `limits.max_workers` tasks are active, a new spawn is stored as `queued` and the watcher starts it, oldest first, when a slot frees. A queued worktree branches from `HEAD` at launch time.
+
+## Context relay
+
+A claude worker that passes `limits.context_tokens` (default 100000) of context is told, once per session, to write a handoff file (state, done, left, gotchas) under the state dir (`handoffs/t_N.md`, never in the worktree) and run `ctl report handoff "<path>"`. overseer adds this Stop hook to every claude worker through its `--settings` JSON (`ctl stop-hook`, merged with any auth settings). Other harnesses are not relayed.
+
+The watcher then closes that worker's pane and starts a fresh agent with the same profile in the same worktree and branch. Same task id, so `ctl list`, wakes and validation carry on. Its brief is the original brief plus the handoff. The manager gets a `relayed` wake ("relay 2/3").
+
+After `limits.max_relays` relays (default 3) the next handoff moves the task to `needs-decision` and leaves its pane open instead.
+
+Your own global Claude Code hooks also fire in workers. If you have a context-handoff Stop hook that asks the agent to run a handoff skill and to type `/clear`, skip it for workers by adding `[ -n "$OVERSEER_TASK" ] && exit 0` at the top of that script.
 
 ## ctl commands
 
@@ -56,10 +70,11 @@ When `limits.max_workers` tasks are active, a new spawn is stored as `queued` an
 |---------|--------------|
 | `dispatch [--path <file>]` | Validate dispatch.json and show what each rule resolves to |
 | `spawn --rule <N\|default> --name <slug> --brief <file> [--shape ship\|scout] [--no-validate]` | Queue or start a worker. Prints JSON with the task id and status. Shape defaults to `ship` |
-| `report <verb> <msg>` | Worker side. Verbs: `working`, `paused`, `done`, `blocked`, `needs-decision`, `failed`, `shipped`. Task and state come from env |
+| `report <verb> <msg>` | Worker side. Verbs: `working`, `paused`, `done`, `blocked`, `needs-decision`, `failed`, `shipped`, `handoff`. Task and state come from env |
 | `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
+| `quiet on\|off\|status` | Quiet mode: only urgent wakes interrupt the manager |
 | `read <t_N> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
 | `attach-manager` | Make the calling Claude session the manager (entry point B) |
 
@@ -81,6 +96,8 @@ effort = "medium"
 [limits]
 max_workers = 4          # active tasks at once; more are queued
 task_timeout_s = 1800    # seconds without a report before a stale wake
+context_tokens = 100000  # claude worker context at which it hands off to a fresh agent
+max_relays = 3           # relays per task before it goes to needs-decision
 
 [cleanup]
 close_done_panes = true  # close the pane of a finished worker

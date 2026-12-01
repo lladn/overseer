@@ -9,6 +9,7 @@ Report status with `{overseer} ctl report <verb> "<one line>"`. The task and sta
 - blocked
 - needs-decision: a question for the manager
 - failed
+- handoff: only when a context-limit message tells you to, with the steps it gives
 - done: your last action, after delivery
 
 Ship shape: {ship_delivery}

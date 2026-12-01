@@ -64,12 +64,20 @@ enum Ctl {
         #[arg(required = true)]
         seqs: Vec<String>,
     },
+    /// Quiet mode: only urgent wakes interrupt the manager
+    Quiet {
+        #[arg(value_parser = ["on", "off", "status"])]
+        mode: String,
+    },
     /// Tail of a worker's pane
     Read {
         task: String,
         #[arg(long, default_value_t = 80)]
         lines: u32,
     },
+    /// Claude Stop hook for workers: asks for a handoff past the context limit
+    #[command(hide = true)]
+    StopHook,
     /// Make the calling Claude session the manager (run inside herdr)
     AttachManager,
 }
@@ -97,7 +105,9 @@ fn main() {
             Ctl::List { json } => overseer::ctl::list(json),
             Ctl::Wakes { all } => overseer::ctl::wakes(all),
             Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
+            Ctl::Quiet { mode } => overseer::ctl::quiet(&mode),
             Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),
+            Ctl::StopHook => overseer::ctl::stop_hook(),
             Ctl::AttachManager => overseer::start::attach_manager(),
         },
     };

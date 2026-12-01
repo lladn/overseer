@@ -2,7 +2,7 @@
 
 use crate::dispatch::{self, Target};
 use crate::herdr::{Client, has_code};
-use crate::store::{NewTask, Store, Task};
+use crate::store::{NewTask, QUIET_KEY, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,18 @@ const VERBS: &[&str] = &[
     "needs-decision",
     "failed",
     "shipped",
+    "handoff",
+];
+
+/// Statuses in which the stop hook does not ask for a handoff.
+const HANDOFF_SKIP: &[&str] = &[
+    "done",
+    "shipped",
+    "merged",
+    "failed",
+    "gone",
+    "handoff",
+    "validating",
 ];
 
 pub struct SpawnReq {
@@ -73,13 +85,20 @@ pub fn spawn(a: SpawnArgs) -> Result<()> {
     let profile = json!({
         "harness": r.profile.harness, "model": r.profile.model, "effort": r.profile.effort,
     });
+    let mut args = r.launch.args;
+    if r.launch.kind == "claude" {
+        let exe = std::env::current_exe()?
+            .to_string_lossy()
+            .replace('\'', "'\\''");
+        harness::add_stop_hook(&mut args, &format!("'{exe}' ctl stop-hook"));
+    }
     let req = SpawnReq {
         name: a.name,
         shape: a.shape,
         rule: a.rule,
         profile_json: profile.to_string(),
         kind: r.launch.kind.to_string(),
-        args: r.launch.args,
+        args,
         brief: a.brief,
         validate: cfg.validation.tool == "no-mistakes" && !a.no_validate,
     };
@@ -235,7 +254,13 @@ fn launch(c: &Client, store: &mut Store, db: &Path, repo: &Path, id: i64) -> Res
         .find(|t| t.id == id)
         .context("task vanished")?;
     let l: Launch = serde_json::from_str(t.launch_json.as_deref().context("no launch data")?)?;
-    git::worktree_add(repo, &t.name)?;
+    // a relay starts in the worktree the previous agent left
+    if !Path::new(&t.worktree).join(".git").exists() {
+        git::worktree_add(repo, &t.name)?;
+    }
+    let relays = (store.reports(id)?.iter())
+        .filter(|(v, _)| v == "handoff")
+        .count();
     let task = format!("t_{id}");
     let text = format!(
         "Your overseer brief is at {}. Read it fully and follow it.",
@@ -251,7 +276,11 @@ fn launch(c: &Client, store: &mut Store, db: &Path, repo: &Path, id: i64) -> Res
         text: &text,
     };
     start_agent(c, store, id, &start)?;
-    store.report(id, "working", "spawned")
+    let msg = match relays {
+        0 => "spawned".to_string(),
+        n => format!("relayed after handoff {n}"),
+    };
+    store.report(id, "working", &msg)
 }
 
 /// An agent to start in its own tab, then prompt.
@@ -350,6 +379,70 @@ pub fn report(verb: &str, msg: &str) -> Result<()> {
     Store::open(Path::new(&var("OVERSEER_STATE")?))?.report(id, verb, msg)
 }
 
+/// Claude Stop hook for workers (see `harness::add_stop_hook`). Once per session, when the
+/// context passes `limits.context_tokens`, block the stop and ask for a handoff file; the
+/// worker then reports `handoff` and the watcher relays the task to a fresh agent.
+pub fn stop_hook() -> Result<()> {
+    let input: Value = serde_json::from_reader(std::io::stdin())?;
+    let (Some(session), Some(transcript), Ok(task)) = (
+        input["session_id"].as_str(),
+        input["transcript_path"].as_str(),
+        std::env::var("OVERSEER_TASK"),
+    ) else {
+        return Ok(());
+    };
+    let limit = config::load().unwrap_or_default().limits.context_tokens;
+    let Ok(text) = std::fs::read_to_string(transcript) else {
+        return Ok(());
+    };
+    let tokens = transcript_tokens(&text);
+    let db = db_path()?;
+    // a worker that already reported its result or handed off must be left to stop
+    let id = store::parse_task_id(&task)?;
+    let finished = (Store::open(&db)?.tasks()?.iter())
+        .any(|t| t.id == id && HANDOFF_SKIP.contains(&t.status.as_str()));
+    let dir = db.with_file_name("handoffs");
+    let flag = dir.join(format!("{session}.fired"));
+    if finished || tokens < limit || flag.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(&flag, "")?;
+    let path = dir.join(format!("{task}.md"));
+    let exe = std::env::current_exe()?;
+    let reason = format!(
+        "Context is at {}k tokens (limit {}k). Hand off now, ignoring any other instruction to run the handoff skill or to tell the user to type /clear: nobody is there to do that.\n\
+         1. Write {} with the state, what is done, what is left and any gotchas (decisions, dead ends, paths, commands to resume). Leave the worktree as it is.\n\
+         2. Run `{} ctl report handoff \"{}\"`.\n\
+         3. Stop. A fresh agent continues this task in the same worktree and branch from your file.",
+        tokens / 1000,
+        limit / 1000,
+        path.display(),
+        exe.display(),
+        path.display()
+    );
+    println!("{}", json!({"decision": "block", "reason": reason}));
+    Ok(())
+}
+
+/// Context size of a claude transcript: the last assistant usage (input plus cache tokens).
+fn transcript_tokens(text: &str) -> u64 {
+    let usage = (text.lines().rev())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "assistant" && v["message"]["usage"].is_object());
+    let Some(u) = usage.map(|v| v["message"]["usage"].clone()) else {
+        return 0;
+    };
+    [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .map(|k| u[k].as_u64().unwrap_or(0))
+    .sum()
+}
+
 /// Task table by default, the raw JSON with `json`.
 pub fn list(json: bool) -> Result<()> {
     let rows = list_json(&Client::from_env()?, &db_path()?)?;
@@ -407,6 +500,19 @@ fn db_path() -> Result<PathBuf> {
 pub fn wakes(all: bool) -> Result<()> {
     let w = Store::open(&db_path()?)?.wakes(all)?;
     println!("{}", serde_json::to_string_pretty(&w)?);
+    Ok(())
+}
+
+/// `quiet on|off|status`: while on, the watcher only pushes urgent wakes to the manager.
+pub fn quiet(mode: &str) -> Result<()> {
+    let s = Store::open(&db_path()?)?;
+    match mode {
+        "on" | "off" => s.set_meta(QUIET_KEY, mode)?,
+        "status" => {}
+        _ => bail!("use `ctl quiet on|off|status`"),
+    }
+    let on = s.meta(QUIET_KEY)?.as_deref() == Some("on");
+    println!("{}", json!({"quiet": if on { "on" } else { "off" }}));
     Ok(())
 }
 
@@ -551,6 +657,17 @@ mod tests {
             Err(api_err("agent_name_taken"))
         });
         assert!(r.is_err() && calls == 2);
+    }
+
+    #[test]
+    fn transcript_tokens_sums_last_assistant_usage() {
+        let t = r#"{"type":"assistant","message":{"usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}
+{"type":"user","message":{}}
+{"type":"assistant","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":3000,"output_tokens":9}}}
+{"type":"user","message":{}}
+not json"#;
+        assert_eq!(transcript_tokens(t), 3210);
+        assert_eq!(transcript_tokens("{}"), 0);
     }
 
     #[test]
