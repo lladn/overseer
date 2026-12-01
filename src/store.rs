@@ -224,6 +224,13 @@ impl Store {
             &format!("INSERT INTO reports (task_id, verb, msg, at) VALUES (?1, ?2, ?3, {NOW})"),
             params![id, verb, msg],
         )?;
+        tx.execute(
+            &format!(
+                "UPDATE decisions SET answer = 'resolved: task reported ' || ?2, answered_at = {NOW}
+                 WHERE task_id = ?1 AND reason IS NOT NULL AND reason != ?2 AND answered_at IS NULL"
+            ),
+            params![id, verb],
+        )?;
         if WAKE_VERBS.contains(&verb) {
             tx.execute(
                 &format!(
@@ -327,7 +334,7 @@ impl Store {
             params![id, answer],
         )?;
         if n == 0 {
-            bail!("no open decision #{id}: run `ctl decisions`");
+            bail!("no open decision {id}: run `ctl decisions`");
         }
         Ok(())
     }
@@ -581,18 +588,47 @@ mod tests {
         let (mut s, id) = store();
         s.report(id, "needs-decision", "which db?").unwrap();
         s.report(id, "needs-decision", "which db, again?").unwrap();
-        s.report(id, "blocked", "no creds").unwrap();
-        s.report(id, "done", "ok").unwrap();
-        assert!(s.wake_once(id, "herdr-blocked", "stuck").unwrap());
         assert!(s.wake_once(id, "stale", "old").unwrap());
         let q: Vec<_> = (s.decisions(false).unwrap().into_iter())
             .map(|d| d.question)
             .collect();
-        assert_eq!(q, ["which db?", "no creds", "stuck"]);
+        assert_eq!(q, ["which db?"]);
         // answered: the same reason may open a new one
         s.answer(1, "sqlite").unwrap();
         s.report(id, "needs-decision", "which db now?").unwrap();
-        assert_eq!(s.decisions(false).unwrap().len(), 3);
+        assert_eq!(s.decisions(false).unwrap().len(), 1);
+        assert_eq!(s.decisions(true).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn task_moving_on_resolves_its_wake_decisions() {
+        let (mut s, id) = store();
+        let asked = s.ask(Some(id), "ship it?").unwrap();
+        s.report(id, "working", "go").unwrap();
+        assert!(s.wake_once(id, "herdr-blocked", "stuck").unwrap());
+        s.report(id, "blocked", "no creds").unwrap();
+        let q: Vec<_> = (s.decisions(false).unwrap().into_iter())
+            .map(|d| d.question)
+            .collect();
+        assert_eq!(q, ["ship it?", "no creds"]);
+        s.report(id, "done", "ok").unwrap();
+        let open = s.decisions(false).unwrap();
+        assert_eq!(open.iter().map(|d| d.id).collect::<Vec<_>>(), [asked]);
+        let all = s.decisions(true).unwrap();
+        assert_eq!(
+            all[1].answer.as_deref(),
+            Some("resolved: task reported blocked")
+        );
+        assert_eq!(
+            all[2].answer.as_deref(),
+            Some("resolved: task reported done")
+        );
+        // a later block on the same task is recorded again
+        s.report(id, "working", "again").unwrap();
+        s.db.execute("UPDATE tasks SET updated_at = updated_at + 10", [])
+            .unwrap();
+        assert!(s.wake_once(id, "herdr-blocked", "stuck again").unwrap());
+        assert_eq!(s.decisions(false).unwrap().len(), 2);
     }
 
     #[test]

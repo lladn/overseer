@@ -534,13 +534,9 @@ pub fn decisions(all: bool) -> Result<()> {
 }
 
 /// Close a decision with the user's answer.
-pub fn answer(id: &str, answer: &str) -> Result<()> {
-    let n = id.strip_prefix('#').unwrap_or(id);
-    let n = n
-        .parse()
-        .with_context(|| format!("bad decision id {id:?}: use the numbers from `ctl decisions`"))?;
-    Store::open(&db_path()?)?.answer(n, answer)?;
-    println!("{}", json!({"answered": n}));
+pub fn answer(id: i64, answer: &str) -> Result<()> {
+    Store::open(&db_path()?)?.answer(id, answer)?;
+    println!("{}", json!({"answered": id}));
     Ok(())
 }
 

@@ -78,7 +78,7 @@ enum Ctl {
         all: bool,
     },
     /// Close a decision with the user's answer
-    Answer { id: String, answer: String },
+    Answer { id: i64, answer: String },
     /// Tail of a worker's pane
     Read {
         task: String,
@@ -117,7 +117,7 @@ fn main() {
             Ctl::Ack { seqs } => overseer::ctl::ack(&seqs),
             Ctl::Ask { task, question } => overseer::ctl::ask(task.as_deref(), &question),
             Ctl::Decisions { all } => overseer::ctl::decisions(all),
-            Ctl::Answer { id, answer } => overseer::ctl::answer(&id, &answer),
+            Ctl::Answer { id, answer } => overseer::ctl::answer(id, &answer),
             Ctl::Read { task, lines } => overseer::ctl::read(&task, lines),
             Ctl::StopHook => overseer::ctl::stop_hook(),
             Ctl::AttachManager => overseer::start::attach_manager(),

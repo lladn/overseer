@@ -52,7 +52,7 @@ If workers are active and no wake has come for a long time, run `ctl wakes` your
 When the user types `/standup` or "standup", answer from visible session history. Run no other tools and gather no fresh state, except `{overseer} ctl decisions`, which is always allowed. Overseer wakes (messages starting with "overseer wake") and tool output are not user messages.
 
 1. Recap what happened after the user's previous real message and before this one: tasks done, shipped, merged, failed, gone, decisions made, work still running. Keep every full PR URL.
-2. Run `{overseer} ctl decisions`: these are the open decisions, plus any question visible in the session (including relayed `needs-decision`, `blocked` and `herdr-blocked` worker questions) that no later user message answered and is not yet recorded (record it with `ctl ask`). A later unrelated user message does not close an earlier decision.
+2. Run `{overseer} ctl decisions`: these are the open decisions, plus any question visible in the session (including relayed `needs-decision`, `blocked` and `herdr-blocked` worker questions) that no later user message answered and is not yet recorded. A later unrelated user message does not close an earlier decision.
 3. If nothing happened and no decision is open, say so in one sentence.
 4. Then walk the open decisions one at a time, highest impact first (say it is your pick): the decision, why it matters, the options, a recommendation. After the user answers, run `ctl answer`, act on it and present the next one.
 
