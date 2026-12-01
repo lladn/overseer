@@ -18,7 +18,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Ctl,
     },
-    /// The watcher process; `overseer` starts it in the agents tab
+    /// The watcher process; `overseer` starts it in the background
     #[command(hide = true)]
     Watch,
 }

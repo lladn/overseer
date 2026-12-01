@@ -3,13 +3,12 @@
 use crate::dispatch::{self, Dispatch, Profile};
 use crate::herdr::Client;
 use crate::store::Store;
-use crate::{config, ctl, git, harness, store, watcher};
+use crate::{config, git, harness, store, watcher};
 use anyhow::{Context, Result, bail};
-use serde_json::json;
 use std::fs::{File, TryLockError};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const MANAGER: &str = include_str!("prompts/manager.md");
 
@@ -82,25 +81,36 @@ fn watcher_free(state: &Path) -> Result<bool> {
     try_lock(&lock_file(state)?)
 }
 
-/// Run the watcher in the root pane of the `agents` tab (a new pane there if the tab exists).
-/// The watcher process takes the project lock itself.
-fn start_watcher(c: &Client, workspace: &str, repo: &Path, db: &Path) -> Result<()> {
-    let env = json!({"OVERSEER_STATE": db});
-    let pane = ctl::open_pane(c, workspace, &repo.to_string_lossy(), &env)?;
-    let text = format!("'{}' watch\n", exe()?);
-    c.call("pane.send_text", json!({"pane_id": pane, "text": text}))?;
+/// Run the watcher as a detached background process logging to `watcher.log`.
+/// It takes the project lock itself and exits once the manager agent is gone.
+fn start_watcher(repo: &Path, state: &Path, db: &Path) -> Result<()> {
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(state.join("watcher.log"))?;
+    // its own process group keeps it out of the pane's job control and hangups
+    Command::new(exe()?)
+        .arg("watch")
+        .current_dir(repo)
+        .env("OVERSEER_STATE", db)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .context("starting the watcher")?;
     Ok(())
 }
 
-/// No-arg `overseer`: run in a herdr pane. Starts the watcher in the agents tab, then
+/// No-arg `overseer`: run in a herdr pane. Starts the background watcher, then
 /// this pane becomes the manager (the process execs the harness).
 pub fn start() -> Result<()> {
     let mut env = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?;
-    let (own, workspace) = (env.remove(0), env.remove(0));
+    let own = env.remove(0);
     let (repo, state, db) = project()?;
     if !watcher_free(&state)? {
         bail!(
-            "overseer already runs for this project: switch to its manager pane, or close that pane and the agents tab to start over"
+            "overseer already runs for this project: switch to its manager pane, or close that pane to start over"
         );
     }
     let cfg = config::load()?;
@@ -121,7 +131,7 @@ pub fn start() -> Result<()> {
     l.warnings.iter().for_each(|w| eprintln!("warn: {w}"));
     if let Some(p) = known {
         println!("manager in pane {p}");
-        return start_watcher(&c, &workspace, &repo, &db);
+        return start_watcher(&repo, &state, &db);
     }
     // the harness takes the prompt by file: herdr rejects multi-line args
     let prompt = state.join("manager.md");
@@ -130,7 +140,7 @@ pub fn start() -> Result<()> {
     l.args.push(prompt.to_string_lossy().into_owned());
     store.set_meta("manager_pane_id", &own)?;
     drop(store);
-    start_watcher(&c, &workspace, &repo, &db)?;
+    start_watcher(&repo, &state, &db)?;
     // only returns on failure
     Err(Command::new(l.kind)
         .args(&l.args)
@@ -139,7 +149,7 @@ pub fn start() -> Result<()> {
         .into())
 }
 
-/// Hidden `overseer watch`: the watcher process, run in the agents tab. Holds the project lock.
+/// Hidden `overseer watch`: the background watcher process. Holds the project lock.
 pub fn watch() -> Result<()> {
     let (repo, state, db) = project()?;
     let lock = lock_file(&state)?;
@@ -154,12 +164,11 @@ pub fn watch() -> Result<()> {
 
 /// `ctl attach-manager`: make the calling session the manager and print its instructions.
 pub fn attach_manager() -> Result<()> {
-    let mut env = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?;
-    let (pane, workspace) = (env.remove(0), env.remove(0));
+    let pane = herdr_env(&["HERDR_PANE_ID", "HERDR_WORKSPACE_ID"])?.remove(0);
     let (repo, state, db) = project()?;
     Store::open(&db)?.set_meta("manager_pane_id", &pane)?;
     if watcher_free(&state)? {
-        start_watcher(&Client::from_env()?, &workspace, &repo, &db)?;
+        start_watcher(&repo, &state, &db)?;
     }
     let d = load_dispatch(&config::load()?)?;
     println!("{}", manager_prompt(&exe()?, &state, &d));
