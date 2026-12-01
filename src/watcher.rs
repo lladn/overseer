@@ -3,7 +3,7 @@
 use crate::ctl::{READY_TIMEOUT, Start, launch_task, start_agent};
 use crate::dispatch::{self, Profile, Target};
 use crate::herdr::{Agent, Client, Events};
-use crate::store::{Store, Task};
+use crate::store::{QUIET_KEY, Store, Task};
 use crate::{config, git, harness};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -158,14 +158,25 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
     }
     // read every tick: attach-manager can change it
     if let Some(pane) = store.meta("manager_pane_id")? {
-        let n = store.unpushed_count()?;
-        if n > 0 {
+        let reasons = store.unpushed_reasons()?;
+        let n = reasons.len();
+        let urgent = reasons.iter().filter(|r| is_urgent(r)).count();
+        let quiet = store.meta(QUIET_KEY)?.as_deref() == Some("on");
+        if n > 0 && (!quiet || urgent > 0) {
             match c.call("agent.get", json!({"target": pane})) {
                 Err(e) => log.push(format!("manager unreachable: {e:#}")),
                 // a finished turn reads "done" until the pane is viewed, else "idle"
                 Ok(r) if matches!(r["agent"]["agent_status"].as_str(), Some("idle" | "done")) => {
+                    let count = if quiet {
+                        format!(
+                            "{n} new ({urgent} urgent, {} routine, quiet mode)",
+                            n - urgent
+                        )
+                    } else {
+                        format!("{n} new")
+                    };
                     let text = format!(
-                        "overseer wake: {n} new. Run `{exe} ctl wakes`, handle each, then `{exe} ctl ack <seq>...`."
+                        "overseer wake: {count}. Run `{exe} ctl wakes`, handle each, then `{exe} ctl ack <seq>...`."
                     );
                     c.call("agent.prompt", json!({"target": pane, "text": text}))?;
                     store.mark_pushed()?;
@@ -176,6 +187,14 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
         }
     }
     Ok(log)
+}
+
+/// Wake reasons that interrupt the manager in quiet mode; everything else waits for a batch.
+fn is_urgent(reason: &str) -> bool {
+    matches!(
+        reason,
+        "needs-decision" | "blocked" | "herdr-blocked" | "failed" | "gone" | "stale"
+    )
 }
 
 /// The gone wake says what is left on disk, so the manager can act on it.
@@ -578,6 +597,23 @@ pub fn run(c: &Client, db: &Path, repo: &Path, cfg: &config::Config) -> Result<(
 mod tests {
     use super::*;
     use std::fs::File;
+
+    #[test]
+    fn urgent_reasons() {
+        for r in [
+            "needs-decision",
+            "blocked",
+            "herdr-blocked",
+            "failed",
+            "gone",
+            "stale",
+        ] {
+            assert!(is_urgent(r), "{r}");
+        }
+        for r in ["done", "shipped", "merged", "relay", ""] {
+            assert!(!is_urgent(r), "{r}");
+        }
+    }
 
     #[test]
     fn manager_gone_only_after_seen() {

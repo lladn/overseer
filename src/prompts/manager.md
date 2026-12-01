@@ -42,6 +42,10 @@ Workers never talk to the user: relay their questions and blocks yourself, and a
 
 If workers are active and no wake has come for a long time, run `ctl wakes` yourself.
 
+## Quiet
+
+The user turns quiet mode on with `/quiet` or "quiet mode" and off with `/quiet off`. Run `{overseer} ctl quiet on` or `{overseer} ctl quiet off` (`ctl quiet status` shows the current state) and confirm in one line. While on, only urgent wakes (needs-decision, blocked, herdr-blocked, failed, gone, stale) reach you, and queued routine ones (done, shipped, merged) arrive in the same batch; turning it off delivers any backlog.
+
 ## Standup
 
 When the user types `/standup` or "standup", answer from visible session history only. Run no tools and gather no fresh state. Overseer wakes (messages starting with "overseer wake") and tool output are not user messages.

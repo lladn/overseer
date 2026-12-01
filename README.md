@@ -24,7 +24,7 @@ herdr's agent panel is the live view of every worker. `overseer ctl list` shows 
 
 ```
 cargo install --path .
-cp -r skill/overseer skill/standup ~/.claude/skills/
+cp -r skill/overseer skill/quiet skill/standup ~/.claude/skills/
 ```
 
 ## Start
@@ -43,6 +43,8 @@ In a manager session, type `/standup` (or "standup") for a recap of what happene
 3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a new tab named `<name>` and starts the worker with the brief.
 4. The worker reports with `ctl report`. The watcher turns reports into wakes and prompts the manager when it is idle.
 5. The manager reads the wake, tells you, and acks it.
+
+In a manager session, type `/quiet` (or "quiet mode") to stop routine wakes interrupting it, and `/quiet off` to restore them. While quiet, only `needs-decision`, `blocked`, `herdr-blocked`, `failed`, `gone` and `stale` wakes are pushed; `done`, `shipped`, `merged` and the rest queue up and ride along with the next urgent push, or all arrive once quiet is off. Validators and queued launches are unaffected. The `skill/quiet` skill makes the slash command reach the manager.
 
 A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and opens the PR) or `scout` (read-only research, findings come back in the done message).
 
@@ -72,6 +74,7 @@ Your own global Claude Code hooks also fire in workers. If you have a context-ha
 | `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
+| `quiet on\|off\|status` | Quiet mode: only urgent wakes interrupt the manager |
 | `read <t_N> [--lines N]` | Tail of a worker's pane (default 80 lines), or its reports once the pane is closed |
 | `attach-manager` | Make the calling Claude session the manager (entry point B) |
 

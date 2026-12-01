@@ -2,7 +2,7 @@
 
 use crate::dispatch::{self, Target};
 use crate::herdr::{Client, has_code};
-use crate::store::{NewTask, Store, Task};
+use crate::store::{NewTask, QUIET_KEY, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -500,6 +500,19 @@ fn db_path() -> Result<PathBuf> {
 pub fn wakes(all: bool) -> Result<()> {
     let w = Store::open(&db_path()?)?.wakes(all)?;
     println!("{}", serde_json::to_string_pretty(&w)?);
+    Ok(())
+}
+
+/// `quiet on|off|status`: while on, the watcher only pushes urgent wakes to the manager.
+pub fn quiet(mode: &str) -> Result<()> {
+    let s = Store::open(&db_path()?)?;
+    match mode {
+        "on" | "off" => s.set_meta(QUIET_KEY, mode)?,
+        "status" => {}
+        _ => bail!("use `ctl quiet on|off|status`"),
+    }
+    let on = s.meta(QUIET_KEY)?.as_deref() == Some("on");
+    println!("{}", json!({"quiet": if on { "on" } else { "off" }}));
     Ok(())
 }
 
