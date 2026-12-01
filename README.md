@@ -1,16 +1,16 @@
 # overseer
 
-One manager agent that dispatches worker agents into git worktrees, all inside [herdr](https://herdr.dev). You talk to the manager. It writes a brief per task, picks a model from your dispatch rules, and starts a worker in its own worktree and herdr pane. When a worker reports, the manager is woken.
+One manager agent that dispatches worker agents into git worktrees, all inside [herdr](https://herdr.dev). You talk to the manager. It writes a brief per task, picks a model from your dispatch rules, and starts a worker in its own worktree and herdr tab. When a worker reports, the manager is woken.
 
 ## Layout
 
 ```
 herdr workspace (your repo)
   tab 1: manager      you talk here, nothing else
-  tab 2: agents       overseer watcher pane, then one pane per worker (cwd = its worktree)
+  tab 2..n: <name>    one tab per worker (cwd = its worktree)
 ```
 
-herdr's agent panel is the live view of every worker. `overseer ctl list` shows the same tasks as a table. The watcher is a headless process: it reconciles tasks against herdr, wakes the manager, purges finished panes, starts validators, polls for merges and starts queued tasks. Wakes and queued tasks only move while it runs.
+herdr's agent panel is the live view of every worker. `overseer ctl list` shows the same tasks as a table. The watcher is a headless background process that logs to `watcher.log` and exits once the manager agent is gone: it reconciles tasks against herdr, wakes the manager, purges finished panes, starts validators, polls for merges and starts queued tasks. Wakes and queued tasks only move while it runs.
 
 ## Requirements
 
@@ -31,14 +31,14 @@ cp -r skill/overseer ~/.claude/skills/
 
 There are two entry points. Both must run inside a herdr pane, from the repo root.
 
-- A: run `overseer`. The watcher starts in the agents tab and this pane becomes the manager.
+- A: run `overseer`. The watcher starts in the background and this pane becomes the manager.
 - B: in an existing Claude Code session inside herdr, type `/overseer`. The skill runs `overseer ctl attach-manager`, which makes that session the manager and starts the watcher.
 
 ## The flow
 
 1. You ask the manager for something.
 2. The manager writes a brief (`# Task`, `## Done when`, `## Delivery`) and runs `ctl spawn`.
-3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a pane in the agents tab and starts the worker with the brief.
+3. overseer adds a worktree `.overseer/worktrees/<name>` on branch `ov/<name>`, opens a new tab named `<name>` and starts the worker with the brief.
 4. The worker reports with `ctl report`. The watcher turns reports into wakes and prompts the manager when it is idle.
 5. The manager reads the wake, tells you, and acks it.
 
@@ -107,6 +107,10 @@ Rules that map a kind of task to a harness, model and effort. The format is firs
 
 Lookup order: `dispatch.path` in config.toml, then `./dispatch.json`, then `~/.config/overseer/dispatch.json`. The first one found is used whole, with no merge. Run `overseer ctl dispatch` to check it. Rule indices come from this list, so the manager re-reads it before each spawn.
 
+Claude profiles can pick their auth with `auth`: `"subscription"` forces the logged-in account, `"api"` uses an API key. For `"api"`, `api_key_helper` is a shell command that prints the key (Claude Code runs it, so the key never lands in dispatch.json or the args); without it, `ANTHROPIC_API_KEY` from the environment is used. Absent `auth` leaves claude's default. See `examples/dispatch.json`. An exported `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` overrides `"subscription"`, so keep it out of your global shell config; overseer warns at spawn when one is set. The manager keeps its current auth, and so does the validator when it falls back to `[manager]`.
+
+An optional top-level `"validator"` profile (same shape as `default`; the first entry if an array) sets the harness, model, effort and auth the validator runs on. Without it the validator uses `[manager]` from config.toml. The watcher picks up changes without a restart.
+
 ## Rules overseer holds to
 
 - R1: the manager is read-only. Only workers touch code. (Prompt-level: an attached session keeps its own tools.)
@@ -126,12 +130,14 @@ reports/     scout findings
 drafts/      where the manager writes briefs
 manager.md   the manager prompt
 lock         held by the running watcher
+watcher.log  what the watcher did
 ```
 
 ## Recovery
 
-Stopping or crashing the herdr server ends every pane process, including the manager and the watcher. After restarting herdr, run `overseer` again in the repo:
+Stopping or crashing the herdr server ends every pane process, including the manager. The watcher runs in the background, so it may or may not outlive herdr; it exits by itself once the manager agent is gone and logs `manager gone, watcher exiting` to `watcher.log`. After restarting herdr, run `overseer` again in the repo:
 
+- if it says overseer already runs, wait for the watcher to exit (check `watcher.log`), then run `overseer` again
 - the manager and the watcher come back
 - herdr restores the panes with their old ids. If it resumes the agents (`resume_agents_on_restore`, on by default), the old manager and workers come back and their tasks carry on. If a pane comes back as a fresh shell, its task becomes `gone`; its worktree and branch stay on disk. Which one you get is unverified until a real restart
 - the `gone` wake names the worktree and branch, and the new manager runs `ctl list` and `ctl wakes` first

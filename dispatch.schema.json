@@ -21,6 +21,8 @@
         "model": { "type": "string" },
         "effort": { "$ref": "#/$defs/effort" },
         "provider": { "type": "string" },
+        "auth": { "enum": ["subscription", "api"] },
+        "api_key_helper": { "type": "string" },
         "quota_scope": { "type": "string" },
         "floor": { "type": "object" }
       }

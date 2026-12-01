@@ -118,13 +118,18 @@ fn validation_needs_an_initialized_repo() {
 }
 
 #[test]
-fn second_spawn_splits_agents_tab() {
+fn each_spawn_gets_its_own_tab() {
     let e = env("split");
     let f = Fake::start(&e.dir, true, &[]);
     spawn(&e, &f, "alpha", 4).unwrap();
-    assert!(f.calls("tab.create").is_empty());
-    let split = &f.calls("pane.split")[0];
-    assert_eq!(split["target_pane_id"], "w1:p3");
+    spawn(&e, &f, "beta", 4).unwrap();
+    let labels: Vec<_> = f
+        .calls("tab.create")
+        .iter()
+        .map(|c| c["label"].clone())
+        .collect();
+    assert_eq!(labels, ["alpha", "beta"]);
+    assert!(f.calls("pane.split").is_empty());
 }
 
 #[test]

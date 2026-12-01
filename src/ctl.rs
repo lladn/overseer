@@ -1,7 +1,7 @@
 //! `overseer ctl` subcommands.
 
 use crate::dispatch::{self, Target};
-use crate::herdr::Client;
+use crate::herdr::{Client, has_code};
 use crate::store::{NewTask, Store, Task};
 use crate::{config, git, harness, store};
 use anyhow::{Context, Result, bail};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const FOOTER: &str = include_str!("prompts/worker_footer.md");
 pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a fresh pane's shell may take to run its startup files before `agent.start` is accepted.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(30);
 const VERBS: &[&str] = &[
     "working",
     "paused",
@@ -252,7 +254,7 @@ fn launch(c: &Client, store: &mut Store, db: &Path, repo: &Path, id: i64) -> Res
     store.report(id, "working", "spawned")
 }
 
-/// An agent to start in a fresh pane of the `agents` tab, then prompt.
+/// An agent to start in its own tab, then prompt.
 pub struct Start<'a> {
     pub workspace: &'a str,
     pub cwd: &'a str,
@@ -263,15 +265,27 @@ pub struct Start<'a> {
     pub text: &'a str,
 }
 
-/// Open the pane, record it on the task, start the agent, wait until ready, prompt it.
-/// A harness that never gets ready marks the task blocked and keeps its pane.
+/// Open a tab named after the agent, record its pane on the task, start the agent, wait until
+/// ready, prompt it. If the agent cannot be started the pane (and with it the tab) is closed
+/// again. A harness that never gets ready marks the task blocked and keeps its pane.
 pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<()> {
-    let pane = open_pane(c, s.workspace, s.cwd, s.env)?;
-    store.set_pane(id, s.workspace, &pane)?;
-    c.call(
-        "agent.start",
-        json!({"pane_id": pane, "name": s.name, "kind": s.kind, "args": s.args}),
+    let r = c.call(
+        "tab.create",
+        json!({"workspace_id": s.workspace, "label": s.name, "cwd": s.cwd, "env": s.env, "focus": false}),
     )?;
+    let pane = pane_id(&r["root_pane"])?;
+    let started = store.set_pane(id, s.workspace, &pane).and_then(|()| {
+        let params = json!({"pane_id": pane, "name": s.name, "kind": s.kind, "args": s.args});
+        let call = || c.call("agent.start", params.clone());
+        retry_busy(SHELL_TIMEOUT, Duration::from_millis(200), call)
+    });
+    if let Err(e) = started {
+        if let Err(ce) = c.call("pane.close", json!({"pane_id": pane})) {
+            eprintln!("warn: could not close pane {pane}: {ce:#}");
+        }
+        store.clear_pane(id)?;
+        return Err(e);
+    }
     let start = Instant::now();
     loop {
         let a = c.call("agent.get", json!({"target": pane}))?;
@@ -292,60 +306,29 @@ pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<
     Ok(())
 }
 
-/// Pane for a new agents-tab process: a new `agents` tab, or a split of its last pane.
-pub fn open_pane(c: &Client, workspace: &str, cwd: &str, env: &Value) -> Result<String> {
-    let tabs = c.call("tab.list", json!({"workspace_id": workspace}))?;
-    let tab = (tabs["tabs"].as_array()).and_then(|t| t.iter().find(|t| t["label"] == "agents"));
-    let Some(tab) = tab else {
-        let r = c.call(
-            "tab.create",
-            json!({"workspace_id": workspace, "label": "agents", "cwd": cwd, "env": env, "focus": false}),
-        )?;
-        return pane_id(&r["root_pane"]);
-    };
-    let panes = c.call("pane.list", json!({"workspace_id": workspace}))?;
-    let last = (panes["panes"].as_array())
-        .and_then(|p| p.iter().rfind(|p| p["tab_id"] == tab["tab_id"]))
-        .context("agents tab has no panes")?;
-    let r = c.call(
-        "pane.split",
-        json!({"target_pane_id": last["pane_id"], "direction": "right", "cwd": cwd, "env": env, "focus": false}),
-    )?;
-    // a failed rebalance only leaves the panes uneven
-    if let Err(e) = even_widths(c, &tab["tab_id"]) {
-        eprintln!("warn: could not even out the agents tab: {e:#}");
-    }
-    pane_id(&r["pane"])
-}
-
-/// Each split of the last pane halves it; set every ratio on the right spine so the panes end up equal.
-fn even_widths(c: &Client, tab_id: &Value) -> Result<()> {
-    let layout = c.call("layout.export", json!({"tab_id": tab_id}))?;
-    for (i, ratio) in spine_ratios(&layout["layout"]["root"])
-        .into_iter()
-        .enumerate()
-    {
-        let params = json!({"tab_id": tab_id, "path": vec![true; i], "ratio": ratio});
-        c.call("layout.set_split_ratio", params)?;
-    }
-    Ok(())
-}
-
-/// For each right split down the spine, the share of its width its first child should get.
-fn spine_ratios(root: &Value) -> Vec<f64> {
-    fn leaves(n: &Value) -> f64 {
-        if n["type"] == "split" {
-            leaves(&n["first"]) + leaves(&n["second"])
-        } else {
-            1.0
+/// herdr answers `agent_pane_busy` until the new pane's shell has finished its startup files
+/// (its foreground is then more than the bare shell). `agent.start` is herdr's own check, so
+/// retrying it is race-free where polling `pane.process_info` first would not be.
+fn retry_busy(
+    timeout: Duration,
+    step: Duration,
+    mut f: impl FnMut() -> Result<Value>,
+) -> Result<Value> {
+    let start = Instant::now();
+    loop {
+        match f() {
+            Err(e) if has_code(&e, "agent_pane_busy") => {
+                if start.elapsed() >= timeout {
+                    return Err(e.context(format!(
+                        "the pane's shell was not ready after {}s; is a shell startup file hanging?",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(step);
+            }
+            r => return r,
         }
     }
-    let (mut out, mut n) = (Vec::new(), root);
-    while n["type"] == "split" && n["direction"] == "right" {
-        out.push(leaves(&n["first"]) / leaves(n));
-        n = &n["second"];
-    }
-    out
 }
 
 fn pane_id(v: &Value) -> Result<String> {
@@ -530,13 +513,44 @@ pub fn dispatch(path: Option<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::herdr::ApiError;
+
+    fn api_err(code: &str) -> anyhow::Error {
+        ApiError {
+            method: "agent.start".into(),
+            code: code.into(),
+            message: "m".into(),
+        }
+        .into()
+    }
 
     #[test]
-    fn spine_ratios_equalize_a_chain() {
-        let pane = |id| json!({"type": "pane", "pane_id": id});
-        let split = |a, b| json!({"type": "split", "direction": "right", "ratio": 0.5, "first": a, "second": b});
-        let root = split(pane("1"), split(pane("2"), split(pane("3"), pane("4"))));
-        assert_eq!(spine_ratios(&root), [0.25, 1.0 / 3.0, 0.5]);
+    fn busy_pane_is_retried_until_the_shell_is_ready() {
+        let mut calls = 0;
+        let r = retry_busy(Duration::from_secs(5), Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(api_err("agent_pane_busy"))
+            } else {
+                Ok(json!({}))
+            }
+        });
+        assert!(r.is_ok() && calls == 3);
+    }
+
+    #[test]
+    fn busy_gives_up_at_the_timeout_and_other_errors_do_not_retry() {
+        let mut calls = 0;
+        let r = retry_busy(Duration::ZERO, Duration::ZERO, || {
+            calls += 1;
+            Err(api_err("agent_pane_busy"))
+        });
+        assert!(r.is_err() && calls == 1);
+        let r = retry_busy(Duration::from_secs(5), Duration::ZERO, || {
+            calls += 1;
+            Err(api_err("agent_name_taken"))
+        });
+        assert!(r.is_err() && calls == 2);
     }
 
     #[test]
