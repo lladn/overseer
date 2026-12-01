@@ -45,6 +45,8 @@ impl TickCfg {
             model: Some(m.model.clone()),
             effort: Some(m.effort.clone()),
             provider: None,
+            auth: None,
+            api_key_helper: None,
         })?;
         Ok(Self {
             exe: std::env::current_exe()?.to_string_lossy().into_owned(),

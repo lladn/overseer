@@ -115,3 +115,44 @@ fn schema_is_json() {
     let s = include_str!("../dispatch.schema.json");
     serde_json::from_str::<serde_json::Value>(s).unwrap();
 }
+
+#[test]
+fn auth_modes() {
+    let one = |h, extra: &str| {
+        let j = format!(r#"{{"shared_quota":true,"default":{{"harness":"{h}"{extra}}}}}"#);
+        parse(&j)
+    };
+    let l = |extra| {
+        let d = one("claude", extra).unwrap().0;
+        d.resolve(Target::Default, all).unwrap().launch
+    };
+    assert!(l("").args.is_empty());
+    assert_eq!(
+        l(r#","auth":"subscription""#).args,
+        ["--settings", r#"{"forceLoginMethod":"claudeai"}"#]
+    );
+    assert!(l(r#","auth":"api""#).args.is_empty());
+    let cmd = r#"security find-generic-password -a $USER -s "k" -w"#;
+    let extra = serde_json::json!({"auth": "api", "api_key_helper": cmd}).to_string();
+    let extra = format!(",{}", &extra[1..extra.len() - 1]);
+    let args = l(&extra).args;
+    assert_eq!(args[0], "--settings");
+    let v: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+    assert_eq!(v["apiKeyHelper"], cmd);
+    assert!(!args[1].contains('\n'));
+
+    assert!(one("claude", r#","auth":"bogus""#).is_err());
+    assert!(one("claude", r#","api_key_helper":"x""#).is_err());
+    assert!(one("claude", r#","auth":"subscription","api_key_helper":"x""#).is_err());
+    let d = one("codex", r#","auth":"api""#).unwrap().0;
+    let w = d.resolve(Target::Default, all).unwrap().launch;
+    assert!(w.args.is_empty());
+    assert_eq!(w.warnings, ["auth ignored for codex"]);
+}
+
+#[test]
+fn example_parses() {
+    let (d, w) = parse(include_str!("../examples/dispatch.json")).unwrap();
+    assert_eq!(w, ["quota ranking not supported, using declared order"]);
+    assert_eq!(d.default[0].auth.as_deref(), Some("api"));
+}

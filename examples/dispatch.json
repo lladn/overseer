@@ -1,0 +1,16 @@
+{
+  "$schema": "../dispatch.schema.json",
+  "rules": [
+    {
+      "when": "simple, clearly defined task",
+      "use": { "harness": "claude", "model": "claude-haiku-5-5", "auth": "subscription" },
+      "why": "cheap work rides the login quota"
+    }
+  ],
+  "default": {
+    "harness": "claude",
+    "model": "claude-sonnet-5-5",
+    "auth": "api",
+    "api_key_helper": "security find-generic-password -a $USER -s anthropic-api-key -w"
+  }
+}
