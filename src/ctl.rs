@@ -427,9 +427,13 @@ pub fn ack(seqs: &[String]) -> Result<()> {
 /// A task by id (`t_3` or `3`) or by name.
 fn find_task(tasks: Vec<store::Task>, key: &str) -> Result<store::Task> {
     let id = store::parse_task_id(key).ok();
-    (tasks.into_iter())
-        .find(|t| Some(t.id) == id || t.name == key)
-        .with_context(|| format!("no such task {key}: run `ctl list` for the names"))
+    let mut hits = (tasks.into_iter()).filter(|t| Some(t.id) == id || t.name == key);
+    let t = (hits.next())
+        .with_context(|| format!("no such task {key}: run `ctl list` for the names"))?;
+    if hits.next().is_some() {
+        bail!("{key} is both a task id and a task name: use t_{key} for the id");
+    }
+    Ok(t)
 }
 
 /// Send text plus Enter to the task's current pane (worker, or validator after the switch).
@@ -571,6 +575,9 @@ mod tests {
             assert_eq!(find_task(all(), k).unwrap().id, 12);
         }
         assert!(find_task(all(), "nope").is_err());
+        let clash = || vec![task(5, "12"), task(12, "ctl-send")];
+        assert!(find_task(clash(), "12").is_err());
+        assert_eq!(find_task(clash(), "t_12").unwrap().id, 12);
     }
 
     #[test]
