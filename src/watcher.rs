@@ -30,6 +30,7 @@ pub struct TickCfg {
     pub db: PathBuf,
     pub stale_after_s: u64,
     pub max_workers: u32,
+    pub max_relays: u32,
     pub close_done_panes: bool,
     /// Launch (herdr kind and args) for the validator agent.
     pub validator_kind: String,
@@ -59,6 +60,7 @@ impl TickCfg {
             db: db.to_path_buf(),
             stale_after_s: cfg.limits.task_timeout_s,
             max_workers: cfg.limits.max_workers,
+            max_relays: cfg.limits.max_relays,
             close_done_panes: cfg.cleanup.close_done_panes,
             validator_kind: validator.kind.into(),
             validator_args: validator.args,
@@ -98,6 +100,10 @@ pub fn tick(c: &Client, store: &mut Store, cfg: &TickCfg, now: i64) -> Result<Ve
                     continue;
                 };
                 // a finished turn reads "done" until the pane is viewed, else "idle"
+                if t.status == "handoff" && matches!(a.agent_status.as_str(), "idle" | "done") {
+                    log.push(relay(c, store, cfg, &t, pane)?);
+                    continue;
+                }
                 if matches!(t.status.as_str(), "done" | "shipped")
                     && cfg.close_done_panes
                     && matches!(a.agent_status.as_str(), "idle" | "done")
@@ -210,7 +216,60 @@ fn herdr_edge(down: &mut bool, lines: &mut Vec<String>) {
     *down = now_down;
 }
 
-/// Launch a claimed task on a thread: the readiness wait must not block the tick.
+/// A worker over its context limit reported `handoff`: close its pane and start a fresh agent
+/// on the same task, worktree and branch, with the handoff appended to the original brief.
+/// Past `max_relays` (or with no readable handoff) the task goes to needs-decision and its pane
+/// stays open for the user.
+fn relay(c: &Client, store: &mut Store, cfg: &TickCfg, t: &Task, pane: &str) -> Result<String> {
+    let paths: Vec<String> = (store.reports(t.id)?.into_iter())
+        .filter(|(v, _)| v == "handoff")
+        .map(|(_, m)| m)
+        .collect();
+    let (n, path) = (paths.len(), paths.last().context("no handoff report")?);
+    let kept = format!(
+        "worktree {} and branch {} are kept, pane left open",
+        t.worktree, t.branch
+    );
+    let max = cfg.max_relays;
+    let stop = |store: &mut Store, why: String| -> Result<String> {
+        store.report(t.id, "needs-decision", &format!("{why}; {kept}"))?;
+        Ok(format!("{}: relay stopped: {why}", t.name))
+    };
+    if n as u32 > max {
+        return stop(
+            store,
+            format!("context relay cap {max} reached, latest handoff {path}"),
+        );
+    }
+    let handoff = match std::fs::read_to_string(path) {
+        Ok(h) => h,
+        Err(e) => return stop(store, format!("handoff file {path} unreadable: {e}")),
+    };
+    let briefs = cfg
+        .db
+        .parent()
+        .context("db has no parent dir")?
+        .join("briefs");
+    let original = std::fs::read_to_string(briefs.join(format!("t_{}.md", t.id)))?;
+    let brief = briefs.join(format!("t_{}.relay.md", t.id));
+    std::fs::write(
+        &brief,
+        format!(
+            "{original}\n\n## Handoff from the previous agent (relay {n}/{max})\n\nYou continue this task in the same worktree and branch. Do not start over.\n\n{handoff}"
+        ),
+    )?;
+    store.set_brief(t.id, &brief)?;
+    c.call("pane.close", json!({"pane_id": pane}))?;
+    store.clear_pane(t.id)?;
+    let msg =
+        format!("relay {n}/{max}: context limit reached, a fresh agent continues from the handoff");
+    store.report(t.id, "starting", &msg)?;
+    store.wake_once(t.id, "relayed", &msg)?;
+    start_queued(c, cfg, t.id);
+    Ok(format!("{}: {msg}", t.name))
+}
+
+/// Launch a claimed or relayed task on a thread: the readiness wait must not block the tick.
 /// `launch_task` reports `failed` itself, which wakes the manager.
 fn start_queued(c: &Client, cfg: &TickCfg, id: i64) {
     let (c, db, repo) = (c.clone(), cfg.db.clone(), cfg.repo.clone());

@@ -16,6 +16,7 @@ fn cfg(d: &Path, close_done_panes: bool) -> TickCfg {
         db: d.join("s.db"),
         stale_after_s: FRESH,
         max_workers: 4,
+        max_relays: 3,
         close_done_panes,
         validator_kind: "claude".into(),
         validator_args: vec!["--model".into(), "m".into()],
