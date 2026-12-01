@@ -43,6 +43,10 @@ pub struct DispatchCfg {
 pub struct Limits {
     pub max_workers: u32,
     pub task_timeout_s: u64,
+    /// Context tokens at which a claude worker hands off to a fresh agent.
+    pub context_tokens: u64,
+    /// Relays per task before it goes to needs-decision.
+    pub max_relays: u32,
 }
 
 impl Default for Limits {
@@ -50,6 +54,8 @@ impl Default for Limits {
         Self {
             max_workers: 4,
             task_timeout_s: 1800,
+            context_tokens: 100_000,
+            max_relays: 3,
         }
     }
 }

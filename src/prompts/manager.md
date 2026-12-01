@@ -34,7 +34,9 @@ First thing when you start, including after a herdr restart: run `{overseer} ctl
 
 ## Wakes
 
-A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, shipped, blocked, needs-decision, failed, gone, herdr-blocked, stale.
+A message starting with "overseer wake" means workers need you. Run `ctl wakes`. For each wake, look at the task (`ctl read` if needed), decide what happens next, tell the user in one or two lines, then `ctl ack` it. Reasons: done, shipped, blocked, needs-decision, failed, gone, herdr-blocked, stale, relayed.
+
+`relayed` means a worker passed its context limit and a fresh agent took over the same task, worktree and branch. Tell the user in one line ("t_N relayed (2/3)"), then ack. Nothing else to do. When the relay cap is hit the task goes to `needs-decision` instead: its pane is left open with the old agent, so ask the user how to continue.
 
 Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
 

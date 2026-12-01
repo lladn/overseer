@@ -44,9 +44,19 @@ There are two entry points. Both must run inside a herdr pane, from the repo roo
 
 A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and opens the PR) or `scout` (read-only research, findings come back in the done message).
 
-Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
+Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `handoff`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
 
 When `limits.max_workers` tasks are active, a new spawn is stored as `queued` and the watcher starts it, oldest first, when a slot frees. A queued worktree branches from `HEAD` at launch time.
+
+## Context relay
+
+A claude worker that passes `limits.context_tokens` (default 100000) of context is told, once per session, to write a handoff file (state, done, left, gotchas) under the state dir (`handoffs/t_N.md`, never in the worktree) and run `ctl report handoff "<path>"`. overseer adds this Stop hook to every claude worker through its `--settings` JSON (`ctl stop-hook`, merged with any auth settings). Other harnesses are not relayed.
+
+The watcher then closes that worker's pane and starts a fresh agent with the same profile in the same worktree and branch. Same task id, so `ctl list`, wakes and validation carry on. Its brief is the original brief plus the handoff. The manager gets a `relayed` wake ("relay 2/3").
+
+After `limits.max_relays` relays (default 3) the next handoff moves the task to `needs-decision` and leaves its pane open instead.
+
+Your own global Claude Code hooks also fire in workers. If you have a context-handoff Stop hook that asks the agent to run a handoff skill and to type `/clear`, skip it for workers by adding `[ -n "$OVERSEER_TASK" ] && exit 0` at the top of that script.
 
 ## ctl commands
 
@@ -56,7 +66,7 @@ When `limits.max_workers` tasks are active, a new spawn is stored as `queued` an
 |---------|--------------|
 | `dispatch [--path <file>]` | Validate dispatch.json and show what each rule resolves to |
 | `spawn --rule <N\|default> --name <slug> --brief <file> [--shape ship\|scout] [--no-validate]` | Queue or start a worker. Prints JSON with the task id and status. Shape defaults to `ship` |
-| `report <verb> <msg>` | Worker side. Verbs: `working`, `paused`, `done`, `blocked`, `needs-decision`, `failed`, `shipped`. Task and state come from env |
+| `report <verb> <msg>` | Worker side. Verbs: `working`, `paused`, `done`, `blocked`, `needs-decision`, `failed`, `shipped`, `handoff`. Task and state come from env |
 | `list [--json]` | All tasks as a table (name, status, rule, profile, validation, herdr status) |
 | `wakes [--all]` | Events not yet acked, as JSON (`--all` includes acked) |
 | `ack <seq>...` | Mark wakes handled |
@@ -81,6 +91,8 @@ effort = "high"
 [limits]
 max_workers = 4          # active tasks at once; more are queued
 task_timeout_s = 1800    # seconds without a report before a stale wake
+context_tokens = 100000  # claude worker context at which it hands off to a fresh agent
+max_relays = 3           # relays per task before it goes to needs-decision
 
 [cleanup]
 close_done_panes = true  # close the pane of a finished worker
