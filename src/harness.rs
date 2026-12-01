@@ -45,8 +45,14 @@ pub fn launch(p: &Profile) -> Result<Launch> {
             args.extend([flag.to_string(), e.clone()]);
         }
     }
+    // one --settings object so a later hook merge stays a single flag
+    let mut settings = if kind == "claude" {
+        json!({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": false})
+    } else {
+        json!({})
+    };
     if let Some(a) = &p.auth {
-        let settings = match (kind, a.as_str(), &p.api_key_helper) {
+        match (kind, a.as_str(), &p.api_key_helper) {
             ("claude", "subscription", _) => {
                 // an env key beats forceLoginMethod and would bill the API
                 for v in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
@@ -56,18 +62,15 @@ pub fn launch(p: &Profile) -> Result<Launch> {
                         ));
                     }
                 }
-                Some(json!({"forceLoginMethod": "claudeai"}))
+                settings["forceLoginMethod"] = json!("claudeai");
             }
-            ("claude", _, Some(h)) => Some(json!({"apiKeyHelper": h})),
-            ("claude", ..) => None,
-            _ => {
-                warnings.push(format!("auth ignored for {kind}"));
-                None
-            }
-        };
-        if let Some(v) = settings {
-            args.extend(["--settings".to_string(), v.to_string()]);
+            ("claude", _, Some(h)) => settings["apiKeyHelper"] = json!(h),
+            ("claude", ..) => {}
+            _ => warnings.push(format!("auth ignored for {kind}")),
         }
+    }
+    if kind == "claude" {
+        args.extend(["--settings".to_string(), settings.to_string()]);
     }
     Ok(Launch {
         kind,
@@ -84,4 +87,39 @@ pub fn installed(harness: &str) -> bool {
         std::fs::metadata(d.join(harness))
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude_settings(auth: Option<&str>) -> serde_json::Value {
+        let l = launch(&Profile {
+            harness: "claude".into(),
+            model: None,
+            effort: None,
+            provider: None,
+            auth: auth.map(String::from),
+            api_key_helper: None,
+        })
+        .unwrap();
+        let i = l.args.iter().position(|a| a == "--settings").unwrap();
+        assert_eq!(l.args.iter().filter(|a| *a == "--settings").count(), 1);
+        serde_json::from_str(&l.args[i + 1]).unwrap()
+    }
+
+    #[test]
+    fn attribution_off_without_auth() {
+        let s = claude_settings(None);
+        assert_eq!(s["attribution"], json!({"commit": "", "pr": ""}));
+        assert_eq!(s["includeCoAuthoredBy"], json!(false));
+        assert!(s.get("forceLoginMethod").is_none());
+    }
+
+    #[test]
+    fn attribution_off_with_auth() {
+        let s = claude_settings(Some("subscription"));
+        assert_eq!(s["attribution"], json!({"commit": "", "pr": ""}));
+        assert_eq!(s["forceLoginMethod"], json!("claudeai"));
+    }
 }
