@@ -590,10 +590,7 @@ mod tests {
         };
         let from_dispatch = new(&cfg, Some(dispatch)).unwrap();
         let new = new(&cfg, None).unwrap();
-        assert!(
-            old.validator_args
-                .contains(&"claude-sonnet-5-5".to_string())
-        );
+        assert!(old.validator_args.contains(&"claude-opus-5-5".to_string()));
         assert!(new.validator_args.contains(&"other-model".to_string()));
         assert_eq!(new.stale_after_s, 7);
         assert!(

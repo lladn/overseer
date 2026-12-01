@@ -26,8 +26,8 @@ impl Default for Manager {
     fn default() -> Self {
         Self {
             harness: "claude".into(),
-            model: "claude-sonnet-5-5".into(),
-            effort: "high".into(),
+            model: "claude-opus-5-5".into(),
+            effort: "medium".into(),
         }
     }
 }

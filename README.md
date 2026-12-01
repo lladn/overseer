@@ -72,8 +72,8 @@ Names are `[a-z0-9][a-z0-9-]*` and unique per project. Task ids look like `t_3`.
 ```toml
 [manager]
 harness = "claude"
-model = "claude-sonnet-5-5"
-effort = "high"
+model = "claude-opus-5-5"
+effort = "medium"
 
 [dispatch]
 # path = "/path/to/dispatch.json"   # default: see below
