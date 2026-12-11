@@ -130,6 +130,8 @@ Lookup order: `dispatch.path` in config.toml, then `./dispatch.json`, then `~/.c
 
 Claude profiles can pick their auth with `auth`: `"subscription"` forces the logged-in account, `"api"` uses an API key. For `"api"`, `api_key_helper` is a shell command that prints the key (Claude Code runs it, so the key never lands in dispatch.json or the args); without it, `ANTHROPIC_API_KEY` from the environment is used. Absent `auth` leaves claude's default. See `examples/dispatch.json`. An exported `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` overrides `"subscription"`, so keep it out of your global shell config; overseer warns at spawn when one is set. The manager keeps its current auth, and so does the validator when it falls back to `[manager]`.
 
+To run overseer on a second Claude account, start the manager with `CLAUDE_CONFIG_DIR` set (e.g. `CLAUDE_CONFIG_DIR=$HOME/.claude-vai overseer`, or `/overseer` inside a session launched that way). Workers and the validator inherit it.
+
 An optional top-level `"validator"` profile (same shape as `default`; the first entry if an array) sets the harness, model, effort and auth the validator runs on. Without it the validator uses `[manager]` from config.toml. The watcher picks up changes without a restart.
 
 ## Rules overseer holds to
