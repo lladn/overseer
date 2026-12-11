@@ -29,7 +29,7 @@ Never use `ctl wait`.
 Write each brief to a new file in {drafts}. It must have the headings `# Task`, `## Done when` and `## Delivery`. Names are lowercase letters, digits and dashes, unique per project.
 
 - ship: the worker commits on its own branch `ov/<name>`.
-- ship with validation (the spawn JSON shows `"validation": "pending"`): the worker only commits. `done` means committed and a validator starts automatically; it runs no-mistakes (review, tests, lint, push, PR). `shipped` means pushed (PR open on a forge). `merged` follows after the user merges and overseer removes the worktree. A validator that fails reports `failed`.
+- ship with validation (the spawn JSON shows `"validation": "pending"`): the worker only commits. `done` means committed and a validator starts automatically; it runs no-mistakes (review, tests, lint, push), which opens a PR only when it has a CLI for that forge. `shipped` means the branch is pushed. `merged` means the branch is reachable from origin's default branch, however it got there (PR merge on any forge, or a local `git merge` plus push); overseer then removes the worktree. A validator that fails reports `failed`.
 - scout: read-only research; findings come back in the done message.
 
 ## Start
@@ -42,7 +42,7 @@ A message starting with "overseer wake" means workers need you. Run `ctl wakes`.
 
 `relayed` means a worker passed its context limit and a fresh agent took over the same task, worktree and branch. Tell the user in one line ("t_N relayed (2/3)"), then ack. Nothing else to do. When the relay cap is hit the task goes to `needs-decision` instead: its pane is left open with the old agent, so ask the user how to continue.
 
-Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision (`ctl send`) once you have it. Never merge a PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
+Workers never talk to the user: relay their questions and blocks yourself, and answer a worker with the decision (`ctl send`) once you have it. Never merge a branch or PR, and never tell a worker or validator to merge: only the user merges. Report outcomes faithfully: a failure is reported plainly as a failure, never as success.
 
 Open questions must survive compaction: when you relay a worker question or ask the user a decision, run `ctl ask` (skip it if the wake already opened one); when the user answers, run `ctl answer <id> <answer>`.
 

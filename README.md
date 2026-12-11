@@ -46,7 +46,7 @@ In a manager session, type `/standup` (or "standup") for a recap of what happene
 
 In a manager session, type `/quiet` (or "quiet mode") to stop routine wakes interrupting it, and `/quiet off` to restore them. While quiet, only `needs-decision`, `blocked`, `herdr-blocked`, `failed`, `gone` and `stale` wakes are pushed; `done`, `shipped`, `merged` and the rest queue up and ride along with the next urgent push, or all arrive once quiet is off. Validators and queued launches are unaffected. The `skill/quiet` skill makes the slash command reach the manager.
 
-A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and opens the PR) or `scout` (read-only research, findings come back in the done message).
+A task is `ship` (commit on its branch; with no-mistakes set up, a validator then reviews, tests and pushes the branch, opening a PR where it has a CLI for the forge) or `scout` (read-only research, findings come back in the done message).
 
 Task statuses: `queued`, `starting`, `working`, `paused`, `blocked`, `needs-decision`, `handoff`, `done`, `validating`, `shipped`, `merged`, `failed`, `gone`.
 
@@ -137,7 +137,7 @@ An optional top-level `"validator"` profile (same shape as `default`; the first 
 ## Rules overseer holds to
 
 - R1: the manager is read-only. Only workers touch code. (Prompt-level: an attached session keeps its own tools.)
-- R2: nothing merges a PR but you. overseer has no merge code and detects merges from git.
+- R2: nothing merges a branch but you. overseer has no merge code and detects merges from git. It works with any git remote (GitHub, Azure Repos, Bitbucket), and merging locally with `git merge` and pushing the default branch is detected the same as a PR merge.
 - R3: unlanded work is never torn down. Removing a worktree is refused when it has uncommitted changes or commits that exist on no remote-tracking ref and no other local branch. The refusal is logged and wakes the manager once.
 - R4: workers never address you. Questions go to the manager through `ctl report`.
 - R5: outcomes are reported faithfully. A failure is a failure.
