@@ -294,13 +294,24 @@ pub struct Start<'a> {
     pub text: &'a str,
 }
 
+/// Tab env with the manager's `CLAUDE_CONFIG_DIR` added. A new herdr tab gets the herdr
+/// server's env, so a manager on a second Claude account would start workers on the default one.
+fn with_config_dir(env: &Value, dir: Option<String>) -> Value {
+    let mut env = env.clone();
+    if let (Some(dir), Some(m)) = (dir, env.as_object_mut()) {
+        m.insert("CLAUDE_CONFIG_DIR".into(), dir.into());
+    }
+    env
+}
+
 /// Open a tab named after the agent, record its pane on the task, start the agent, wait until
 /// ready, prompt it. If the agent cannot be started the pane (and with it the tab) is closed
 /// again. A harness that never gets ready marks the task blocked and keeps its pane.
 pub fn start_agent(c: &Client, store: &mut Store, id: i64, s: &Start) -> Result<()> {
+    let env = with_config_dir(s.env, std::env::var("CLAUDE_CONFIG_DIR").ok());
     let r = c.call(
         "tab.create",
-        json!({"workspace_id": s.workspace, "label": s.name, "cwd": s.cwd, "env": s.env, "focus": false}),
+        json!({"workspace_id": s.workspace, "label": s.name, "cwd": s.cwd, "env": env, "focus": false}),
     )?;
     let pane = pane_id(&r["root_pane"])?;
     let started = store.set_pane(id, s.workspace, &pane).and_then(|()| {
@@ -680,6 +691,14 @@ mod tests {
             message: "m".into(),
         }
         .into()
+    }
+
+    #[test]
+    fn config_dir_is_added_only_when_set() {
+        let env = json!({"A": "1"});
+        assert_eq!(with_config_dir(&env, None), env);
+        let got = with_config_dir(&env, Some("/x".into()));
+        assert_eq!(got, json!({"A": "1", "CLAUDE_CONFIG_DIR": "/x"}));
     }
 
     #[test]
